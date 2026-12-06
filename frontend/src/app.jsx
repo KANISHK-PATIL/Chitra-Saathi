@@ -1,6 +1,10 @@
 
 import { useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+
 import Home from './pages/Home';
+import Upload from './pages/Upload';
+
 import './styles/themes.css';
 
 function App() {
@@ -19,9 +23,31 @@ function App() {
   };
 
   return (
-    <div className="app-shell" data-theme={theme}>
-      <Home theme={theme} toggleTheme={toggleTheme} />
-    </div>
+    <BrowserRouter>
+      <div className="app-shell" data-theme={theme}>
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <Home
+                theme={theme}
+                toggleTheme={toggleTheme}
+              />
+            }
+          />
+
+          <Route
+            path="/upload"
+            element={
+              <Upload
+                theme={theme}
+                toggleTheme={toggleTheme}
+              />
+            }
+          />
+        </Routes>
+      </div>
+    </BrowserRouter>
   );
 }
 

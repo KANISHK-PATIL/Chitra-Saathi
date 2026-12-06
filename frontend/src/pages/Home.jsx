@@ -2,6 +2,7 @@
 import './Home.css'
 import heroImage from '../assets/hero.png'
 import Navbar from "../components/Navbar";
+import { Link } from 'react-router-dom';
 
 
 function FeatureVisual({ type }) {
@@ -218,9 +219,9 @@ function Home({ theme, toggleTheme }) {
               visual learning more accessible.
             </p>
 
-            <button className="primary-btn">
-              Explore a Diagram <span>↗</span>
-            </button>
+            <Link to="/upload" className="primary-btn">
+                Explore a Diagram <span>↗</span>
+            </Link>
 
             
           </div>
@@ -396,5 +397,6 @@ function Home({ theme, toggleTheme }) {
     </div>
   )
 }
+
 
 export default Home
