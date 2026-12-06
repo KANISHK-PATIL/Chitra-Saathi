@@ -1,5 +1,5 @@
 
-function Navbar() {
+function Navbar({ theme, toggleTheme }) {
   return (
     <header className="navbar">
       <div className="brand">
@@ -11,6 +11,15 @@ function Navbar() {
         <a href="#features">Features</a>
         <a href="#how-it-works">How It Works</a>
       </nav>
+
+      <button
+        className="theme-toggle"
+        onClick={toggleTheme}
+        aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+        title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+      >
+        {theme === 'light' ? '☾' : '☀'}
+      </button>
     </header>
   );
 }

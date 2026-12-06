@@ -89,7 +89,7 @@ function FeatureVisual({ type }) {
 }
 
 
-function Home() {
+function Home({ theme, toggleTheme }) {
   const principles = [
     {
       number: '01',
@@ -197,7 +197,7 @@ function Home() {
     <div className="home-page">
 
       {/* NAVBAR */}
-      <Navbar />
+      <Navbar theme={theme} toggleTheme={toggleTheme} />
 
       <main>
 
