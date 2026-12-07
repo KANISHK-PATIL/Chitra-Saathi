@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+import io
+
+import pytest
+from PIL import Image
+from pytesseract.pytesseract import TesseractNotFoundError
+from pydantic import ValidationError
+
+from python import preprocess
+from python.models import AnalysisResponse, format_export
+
+
+def png_bytes(width: int = 120, height: int = 80) -> bytes:
+    image = Image.new("RGB", (width, height), color="white")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def empty_ocr(*_args, **_kwargs):
+    return {
+        "text": [""],
+        "conf": ["-1"],
+        "left": [0],
+        "top": [0],
+        "width": [0],
+        "height": [0],
+    }
+
+
+def valid_analysis() -> dict:
+    return {
+        "schema_version": "1.0",
+        "diagram": {
+            "title": "Heart",
+            "type": "Scientific Illustration",
+            "overview": "A diagram of the heart.",
+            "image": {"width": 200, "height": 100, "format": "png"},
+        },
+        "labels": [
+            {
+                "id": "label_1",
+                "text": "Left Ventricle",
+                "bounding_box": {"x": 1, "y": 2, "width": 40, "height": 10},
+                "ocr_confidence": 96.0,
+            },
+            {
+                "id": "label_2",
+                "text": "Aorta",
+                "bounding_box": {"x": 50, "y": 1, "width": 25, "height": 10},
+                "ocr_confidence": 91.0,
+            },
+        ],
+        "components": [
+            {
+                "id": "left_ventricle",
+                "name": "Left Ventricle",
+                "description": "A chamber.",
+                "position": {"description": "Approximate: lower right"},
+                "label_ids": ["label_1"],
+                "ai_confidence": None,
+                "needs_review": True,
+            },
+            {
+                "id": "aorta",
+                "name": "Aorta",
+                "description": "An artery.",
+                "position": {"description": "Approximate: upper region"},
+                "label_ids": ["label_2"],
+                "ai_confidence": None,
+                "needs_review": True,
+            },
+        ],
+        "connections": [
+            {
+                "id": "connection_1",
+                "from": "left_ventricle",
+                "to": "aorta",
+                "relationship": "Blood flows from the left ventricle into the aorta.",
+                "direction": "left_ventricle_to_aorta",
+                "needs_review": True,
+            }
+        ],
+        "warnings": ["Review AI estimates."],
+    }
+
+
+def test_valid_image_without_text_returns_normal_ocr_only_response(monkeypatch):
+    monkeypatch.setattr(preprocess, "_ocr", empty_ocr)
+
+    result = preprocess.analyze_bytes(png_bytes())
+
+    assert result.schema_version == "1.0"
+    assert result.labels == []
+    assert result.components == []
+    assert result.connections == []
+    assert result.diagram.title == "Unclear"
+    assert result.diagram.type == "Unclear"
+    assert result.diagram.overview == "Description not available"
+    assert result.diagram.image.format == "png"
+    assert any("No readable text" in warning for warning in result.warnings)
+    assert any("OCR labels only" in warning for warning in result.warnings)
+
+
+def test_upload_byte_and_pixel_limits_are_enforced(monkeypatch):
+    content = png_bytes()
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", str(len(content) - 1))
+
+    with pytest.raises(preprocess.WorkerError) as byte_error:
+        preprocess.analyze_bytes(content)
+    assert byte_error.value.code == "file_too_large"
+    assert byte_error.value.status == 413
+
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", str(len(content) + 1))
+    monkeypatch.setenv("MAX_IMAGE_PIXELS", "100")
+    with pytest.raises(preprocess.WorkerError) as dimension_error:
+        preprocess.analyze_bytes(content)
+    assert dimension_error.value.code == "image_too_large"
+    assert dimension_error.value.status == 413
+
+
+def test_missing_tesseract_is_an_explicit_service_error(monkeypatch):
+    def missing_engine(*_args, **_kwargs):
+        raise TesseractNotFoundError()
+
+    monkeypatch.setattr(preprocess, "_ocr", missing_engine)
+
+    with pytest.raises(preprocess.WorkerError) as error:
+        preprocess.analyze_bytes(png_bytes())
+
+    assert error.value.code == "ocr_unavailable"
+    assert error.value.status == 503
+    assert "temporarily unavailable" in error.value.message
+
+
+def test_ocr_labels_are_sorted_and_not_misrepresented_as_components(monkeypatch):
+    def fake_ocr(*_args, **_kwargs):
+        return {
+            "text": ["Right", "Top", "Left"],
+            "conf": ["95", "92", "90"],
+            "left": [72, 30, 10],
+            "top": [40, 8, 40],
+            "width": [30, 25, 28],
+            "height": [12, 12, 12],
+            "page_num": [1, 1, 1],
+            "block_num": [1, 1, 1],
+            "par_num": [1, 1, 1],
+            "line_num": [2, 1, 2],
+        }
+
+    monkeypatch.setattr(preprocess, "_ocr", fake_ocr)
+    result = preprocess.analyze_bytes(png_bytes())
+
+    assert [label.text for label in result.labels] == ["Top", "Left", "Right"]
+    assert [label.id for label in result.labels] == ["label_1", "label_2", "label_3"]
+    assert result.labels[0].bounding_box.y == 8
+    assert result.labels[1].bounding_box.x == 10
+    assert result.components == []
+    assert result.connections == []
+
+
+def test_schema_checks_component_and_connection_references():
+    response = valid_analysis()
+    assert AnalysisResponse.model_validate(response).schema_version == "1.0"
+
+    response["components"][0]["label_ids"] = ["missing_label"]
+    with pytest.raises(ValidationError, match="unknown label"):
+        AnalysisResponse.model_validate(response)
+
+    response = valid_analysis()
+    response["connections"][0]["to"] = "missing_component"
+    with pytest.raises(ValidationError, match="unknown to reference"):
+        AnalysisResponse.model_validate(response)
+
+
+def test_schema_rejects_non_reviewed_ai_estimates():
+    response = valid_analysis()
+    response["components"][0]["needs_review"] = False
+
+    with pytest.raises(ValidationError):
+        AnalysisResponse.model_validate(response)
+
+
+def test_export_preserves_utf8_positions_order_relationships_and_warnings():
+    exported = format_export(valid_analysis())
+
+    assert exported.index("Title:") < exported.index("Diagram type:")
+    assert exported.index("Diagram type:") < exported.index("Overview:")
+    assert exported.index("Overview:") < exported.index("Recognized text labels:")
+    assert exported.index("Recognized text labels:") < exported.index("Components:")
+    assert exported.index('The recognized label is "Left Ventricle"') < exported.index(
+        'The recognized label is "Aorta"'
+    )
+    assert exported.index("1. Left Ventricle") < exported.index("2. Aorta")
+    assert "text bounding box is x=1, y=2, width=40, height=10 pixels." in exported
+    assert "Approximate position: lower right." in exported
+    assert "Blood flows from the left ventricle into the aorta." in exported
+    assert "Review AI estimates." in exported
+    assert "OCR boxes locate text, not component boundaries." in exported
+
+
+def test_export_includes_unlabelled_ai_analysis_and_its_warnings():
+    response = valid_analysis()
+    response["labels"] = []
+    for component in response["components"]:
+        component["label_ids"] = []
+    response["warnings"] = [
+        "No readable text was detected.",
+        "AI-generated descriptions and approximate positions are estimates and need review.",
+    ]
+
+    exported = format_export(response)
+
+    assert "No readable text labels were identified." in exported
+    assert "1. Left Ventricle" in exported
+    assert "Approximate position: lower right." in exported
+    assert "Blood flows from the left ventricle into the aorta." in exported
+    assert "No readable text was detected." in exported
+    assert "AI-generated descriptions and approximate positions are estimates and need review." in exported
+
+
+def test_worker_export_rejects_incompatible_legacy_shape():
+    with pytest.raises(preprocess.WorkerError) as error:
+        preprocess.handle_request(
+            {
+                "action": "export",
+                "analysis": {
+                    "schema_version": "1.0",
+                    "diagram": {"diagram_type": "legacy"},
+                },
+            }
+        )
+
+    assert error.value.code == "invalid_diagram"
+
+
+def test_worker_validate_returns_canonical_schema():
+    result = preprocess.handle_request(
+        {"action": "validate", "analysis": valid_analysis()}
+    )
+
+    assert result["data"]["diagram"]["type"] == "Scientific Illustration"
+    assert result["data"]["connections"][0]["from"] == "left_ventricle"
