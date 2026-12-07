@@ -2,3 +2,4 @@ opencv-python
 pytesseract
 Pillow
 numpy
+pydantic>=2,<3
