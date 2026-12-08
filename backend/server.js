@@ -4,11 +4,13 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
-
+const audioRoutes = require("./routes/audio.routes");
 const app = express();
 
 // Security middleware
 app.use(helmet());
+
+app.use("/api/audio", audioRoutes);
 
 // Allow requests from your Vite frontend
 app.use(
