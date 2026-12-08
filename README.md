@@ -82,14 +82,21 @@ returns validated OCR-only data with a warning.
 ## Limits and known limitations
 
 Uploads are limited by `MAX_UPLOAD_BYTES` (default 10 MiB) and
-`MAX_IMAGE_PIXELS` (default 20 million decoded pixels). OCR language,
-confidence threshold, and timeout can be set with `OCR_LANGUAGE`,
-`OCR_CONFIDENCE_THRESHOLD`, and `OCR_TIMEOUT_SECONDS`. AI-generated component
-positions and relationships are estimates and are marked for review; AI
-confidence is `null` because the provider does not supply a meaningful
-calibrated score. OCR quality depends on image quality and installed Tesseract
-language data. Do not treat generated descriptions or relationships as
-verified facts.
+`MAX_IMAGE_PIXELS` (default 20 million decoded pixels). OCR language, pass
+selection threshold, low-confidence warning threshold, and timeout can be set
+with `OCR_LANGUAGE`, `OCR_CONFIDENCE_THRESHOLD` (default 40),
+`OCR_LOW_CONFIDENCE_WARNING_THRESHOLD` (default 70), and
+`OCR_TIMEOUT_SECONDS`. The warning threshold is separate from the OCR pass
+selection threshold, so changing it does not change pass selection. Labels
+below it are retained and explicitly identified in warnings; labels with
+missing confidence are also retained and reported as unrated. A threshold of
+70 is a heuristic, not a guarantee of correctness. OCR confidence applies only
+to recognized text and does not measure the accuracy of AI-generated
+components or relationships. AI-generated component positions and
+relationships are estimates and are marked for review; AI confidence is `null`
+because the provider does not supply a meaningful calibrated score. OCR quality
+depends on image quality and installed Tesseract language data. Do not treat
+generated descriptions or relationships as verified facts.
 
 Run the offline test suites with:
 
