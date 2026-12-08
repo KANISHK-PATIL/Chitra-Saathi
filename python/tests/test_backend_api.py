@@ -154,6 +154,42 @@ def _valid_analysis() -> dict:
     }
 
 
+def _graph_analysis() -> dict:
+    payload = _valid_analysis()
+    payload["labels"] = []
+    component_ids = ["a", "b", "c", "d", "isolated"]
+    payload["components"] = [
+        {
+            "id": component_id,
+            "name": "Duplicate" if component_id in {"a", "b"} else component_id.upper(),
+            "description": f"Description for {component_id}.",
+            "position": {"description": "Approximate: center"},
+            "label_ids": [],
+            "ai_confidence": None,
+            "needs_review": True,
+        }
+        for component_id in component_ids
+    ]
+    payload["connections"] = [
+        {
+            "id": connection_id,
+            "from": source,
+            "to": target,
+            "relationship": f"Stored relationship {source} to {target}.",
+            "direction": f"{source}_to_{target}",
+            "needs_review": True,
+        }
+        for connection_id, source, target in [
+            ("ab", "a", "b"),
+            ("ba", "b", "a"),
+            ("bd", "b", "d"),
+            ("ac", "a", "c"),
+            ("cd", "c", "d"),
+        ]
+    ]
+    return payload
+
+
 def test_bad_file_type_returns_json_error(api_server):
     body, content_type = _multipart("notes.txt", "text/plain", b"not an image")
 
@@ -280,3 +316,163 @@ def test_export_rejects_old_internal_contract(api_server):
 
     assert status == 400
     assert json.loads(response)["code"] == "invalid_diagram"
+
+
+def test_graph_trace_uses_shortest_directed_path_and_handles_reverse_and_cycles(api_server):
+    payload = _graph_analysis()
+    status, _headers, response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": payload,
+                "start_component_id": "a",
+                "end_component_id": "d",
+            }
+        ).encode(),
+        "application/json",
+    )
+    trace = json.loads(response)
+
+    assert status == 200
+    assert [component["id"] for component in trace["components"]] == ["a", "b", "d"]
+    assert [step["id"] for step in trace["steps"]] == ["ab", "bd"]
+    assert trace["steps"][0]["relationship"] == "Stored relationship a to b."
+    assert "needing review" in trace["steps"][0]["review_warning"]
+    assert any("not verified" in warning for warning in trace["warnings"])
+
+    reverse_status, _headers, reverse_response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": payload,
+                "start_component_id": "d",
+                "end_component_id": "a",
+            }
+        ).encode(),
+        "application/json",
+    )
+    reverse_trace = json.loads(reverse_response)
+    assert reverse_status == 200
+    assert reverse_trace["found"] is False
+    assert reverse_trace["message"] == "No path was found in the available diagram data."
+
+    cycle_status, _headers, cycle_response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": payload,
+                "start_component_id": "a",
+                "end_component_id": "a",
+            }
+        ).encode(),
+        "application/json",
+    )
+    cycle_trace = json.loads(cycle_response)
+    assert cycle_status == 200
+    assert cycle_trace["found"] is True
+    assert cycle_trace["steps"] == []
+
+
+def test_graph_component_lookup_is_by_id_and_connections_are_directional(api_server):
+    payload = _graph_analysis()
+    lookup_status, _headers, lookup_response = _request(
+        api_server,
+        "/graph/component",
+        json.dumps({"analysis": payload, "component_id": "b"}).encode(),
+        "application/json",
+    )
+    lookup = json.loads(lookup_response)
+    assert lookup_status == 200
+    assert lookup["component"]["id"] == "b"
+    assert lookup["component"]["name"] == "Duplicate"
+
+    connections_status, _headers, connections_response = _request(
+        api_server,
+        "/graph/connections",
+        json.dumps({"analysis": payload, "component_id": "b"}).encode(),
+        "application/json",
+    )
+    connections = json.loads(connections_response)
+    assert connections_status == 200
+    assert [edge["id"] for edge in connections["incoming"]] == ["ab"]
+    assert [edge["id"] for edge in connections["outgoing"]] == ["ba", "bd"]
+    assert all(edge["stored_direction"] == "incoming" for edge in connections["incoming"])
+    assert all(edge["stored_direction"] == "outgoing" for edge in connections["outgoing"])
+    assert any("not verified" in warning for warning in connections["warnings"])
+
+    isolated_status, _headers, isolated_response = _request(
+        api_server,
+        "/graph/connections",
+        json.dumps({"analysis": payload, "component_id": "isolated"}).encode(),
+        "application/json",
+    )
+    isolated = json.loads(isolated_response)
+    assert isolated_status == 200
+    assert isolated["incoming"] == []
+    assert isolated["outgoing"] == []
+    assert "No incoming or outgoing stored connections" in isolated["message"]
+
+
+def test_graph_endpoints_reject_invalid_ids_references_and_empty_graph_ids(api_server):
+    payload = _graph_analysis()
+    status, _headers, response = _request(
+        api_server,
+        "/graph/component",
+        json.dumps({"analysis": payload, "component_id": "missing"}).encode(),
+        "application/json",
+    )
+    assert status == 404
+    assert json.loads(response)["code"] == "component_not_found"
+
+    status, _headers, response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": payload,
+                "start_component_id": "",
+                "end_component_id": "d",
+            }
+        ).encode(),
+        "application/json",
+    )
+    assert status == 400
+    assert json.loads(response)["code"] == "invalid_component_id"
+
+    invalid_reference = _graph_analysis()
+    invalid_reference["connections"][0]["to"] = "missing"
+    status, _headers, response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": invalid_reference,
+                "start_component_id": "a",
+                "end_component_id": "d",
+            }
+        ).encode(),
+        "application/json",
+    )
+    assert status == 422
+    assert json.loads(response)["code"] == "invalid_analysis"
+
+    empty_analysis = _graph_analysis()
+    empty_analysis["components"] = []
+    empty_analysis["connections"] = []
+    status, _headers, response = _request(
+        api_server,
+        "/graph/trace",
+        json.dumps(
+            {
+                "analysis": empty_analysis,
+                "start_component_id": "a",
+                "end_component_id": "b",
+            }
+        ).encode(),
+        "application/json",
+    )
+    assert status == 404
+    assert json.loads(response)["code"] == "component_not_found"
