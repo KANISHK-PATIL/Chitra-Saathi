@@ -160,6 +160,75 @@ def test_ocr_labels_are_sorted_and_not_misrepresented_as_components(monkeypatch)
     assert result.connections == []
 
 
+def test_ocr_warning_threshold_keeps_labels_and_only_warns_below_70(monkeypatch):
+    monkeypatch.setenv("OCR_CONFIDENCE_THRESHOLD", "40")
+    monkeypatch.setenv("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70")
+
+    def fake_ocr(*_args, **_kwargs):
+        return {
+            "text": ["Below", "Equal", "Above"],
+            "conf": ["69", "70", "71"],
+            "left": [10, 10, 10],
+            "top": [5, 25, 45],
+            "width": [30, 30, 30],
+            "height": [12, 12, 12],
+            "page_num": [1, 1, 1],
+            "block_num": [1, 1, 1],
+            "par_num": [1, 1, 1],
+            "line_num": [1, 2, 3],
+        }
+
+    monkeypatch.setattr(preprocess, "_ocr", fake_ocr)
+    result = preprocess.analyze_bytes(png_bytes())
+
+    assert [label.text for label in result.labels] == ["Below", "Equal", "Above"]
+    assert [label.ocr_confidence for label in result.labels] == [69, 70, 71]
+    confidence_warnings = [
+        warning for warning in result.warnings if "confidence warning threshold" in warning
+    ]
+    assert len(confidence_warnings) == 1
+    assert '"Below" (label_1, 69%)' in confidence_warnings[0]
+    assert "Equal" not in confidence_warnings[0]
+    assert "Above" not in confidence_warnings[0]
+
+
+@pytest.mark.parametrize("confidence_data", [None, [None]], ids=["missing", "null"])
+def test_missing_ocr_confidence_preserves_label_and_exports_clear_warning(
+    monkeypatch, confidence_data
+):
+    def fake_ocr(*_args, **_kwargs):
+        data = {
+            "text": ["Unrated"],
+            "left": [12],
+            "top": [10],
+            "width": [45],
+            "height": [14],
+            "page_num": [1],
+            "block_num": [1],
+            "par_num": [1],
+            "line_num": [1],
+        }
+        if confidence_data is not None:
+            data["conf"] = confidence_data
+        return data
+
+    monkeypatch.setattr(preprocess, "_ocr", fake_ocr)
+    result = preprocess.analyze_bytes(png_bytes())
+    exported = format_export(result.model_dump(mode="json", by_alias=True))
+
+    assert len(result.labels) == 1
+    assert result.labels[0].text == "Unrated"
+    assert result.labels[0].ocr_confidence is None
+    assert any(
+        'OCR confidence is unavailable for these labels; review them manually: '
+        '"Unrated" (label_1).'
+        in warning
+        for warning in result.warnings
+    )
+    assert '"Unrated" (label_1)' in exported
+    assert "confidence is unavailable" in exported
+
+
 def test_schema_checks_component_and_connection_references():
     response = valid_analysis()
     assert AnalysisResponse.model_validate(response).schema_version == "1.0"
