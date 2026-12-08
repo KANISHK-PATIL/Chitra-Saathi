@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -125,6 +126,28 @@ def _sentence(text: str) -> str:
     return text.rstrip(".!?") + "."
 
 
+def low_confidence_warning_threshold() -> float:
+    try:
+        value = float(os.environ.get("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70"))
+    except (TypeError, ValueError):
+        return 70.0
+    return min(100.0, max(0.0, value))
+
+
+def _format_ocr_label(index: int, label: OCRLabel) -> str:
+    confidence = (
+        "not available"
+        if label.ocr_confidence is None
+        else f"{label.ocr_confidence:g}%"
+    )
+    box = label.bounding_box
+    return (
+        f'{index}. The recognized label is "{label.text}"; OCR confidence is '
+        f"{confidence}; its text bounding box is x={box.x}, y={box.y}, "
+        f"width={box.width}, height={box.height} pixels."
+    )
+
+
 def format_export(payload: dict) -> str:
     analysis = AnalysisResponse.model_validate(payload)
     lines = [
@@ -140,20 +163,51 @@ def format_export(payload: dict) -> str:
     ]
 
     if analysis.labels:
-        for index, label in enumerate(analysis.labels, start=1):
-            confidence = (
-                "not available"
-                if label.ocr_confidence is None
-                else f"{label.ocr_confidence:g}%"
-            )
-            box = label.bounding_box
-            lines.append(
-                f'{index}. The recognized label is "{label.text}"; OCR confidence is '
-                f"{confidence}; its text bounding box is x={box.x}, y={box.y}, "
-                f"width={box.width}, height={box.height} pixels."
-            )
+        warning_threshold = low_confidence_warning_threshold()
+        indexed_labels = list(enumerate(analysis.labels, start=1))
+        higher_confidence = [
+            (index, label)
+            for index, label in indexed_labels
+            if label.ocr_confidence is not None
+            and label.ocr_confidence >= warning_threshold
+        ]
+        lower_or_unrated = [
+            (index, label)
+            for index, label in indexed_labels
+            if label.ocr_confidence is None
+            or label.ocr_confidence < warning_threshold
+        ]
+
+        lines.extend(
+            [
+                "",
+                f"Higher-confidence readings (at or above {warning_threshold:g}%):",
+            ]
+        )
+        if higher_confidence:
+            lines.extend(_format_ocr_label(index, label) for index, label in higher_confidence)
+        else:
+            lines.append("None.")
+
+        lines.extend(
+            [
+                "",
+                f"Lower-confidence or unrated readings (below {warning_threshold:g}% or unavailable):",
+            ]
+        )
+        if lower_or_unrated:
+            lines.extend(_format_ocr_label(index, label) for index, label in lower_or_unrated)
+        else:
+            lines.append("None.")
     else:
         lines.append("No readable text labels were identified.")
+
+    lines.extend(
+        [
+            "",
+            "OCR confidence is a heuristic and does not guarantee that a label is correct.",
+        ]
+    )
 
     lines.extend(["", "Components:"])
 

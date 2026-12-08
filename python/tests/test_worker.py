@@ -343,6 +343,60 @@ def test_export_preserves_utf8_positions_order_relationships_and_warnings():
     assert "OCR boxes locate text, not component boundaries." in exported
 
 
+def test_export_groups_all_ocr_labels_by_configured_confidence_threshold(monkeypatch):
+    monkeypatch.setenv("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70")
+    response = valid_analysis()
+    response["labels"] = [
+        {
+            "id": "label_below",
+            "text": "Below",
+            "bounding_box": {"x": 1, "y": 2, "width": 10, "height": 5},
+            "ocr_confidence": 69,
+        },
+        {
+            "id": "label_equal",
+            "text": "Equal",
+            "bounding_box": {"x": 11, "y": 12, "width": 20, "height": 6},
+            "ocr_confidence": 70,
+        },
+        {
+            "id": "label_above",
+            "text": "Above",
+            "bounding_box": {"x": 31, "y": 22, "width": 30, "height": 7},
+            "ocr_confidence": 71,
+        },
+        {
+            "id": "label_unrated",
+            "text": "Unrated",
+            "bounding_box": {"x": 61, "y": 32, "width": 40, "height": 8},
+            "ocr_confidence": None,
+        },
+    ]
+    for component in response["components"]:
+        component["label_ids"] = []
+    response["warnings"] = ["Keep this existing warning."]
+
+    exported = format_export(response)
+
+    higher_heading = "Higher-confidence readings (at or above 70%):"
+    lower_heading = "Lower-confidence or unrated readings (below 70% or unavailable):"
+    assert exported.index(higher_heading) < exported.index(lower_heading)
+    assert exported.index('"Equal"') < exported.index('"Above"')
+    assert exported.index('"Below"') < exported.index('"Unrated"')
+    for text in ("Below", "Equal", "Above", "Unrated"):
+        assert exported.count(f'The recognized label is "{text}"') == 1
+    for detail in (
+        "OCR confidence is 69%; its text bounding box is x=1, y=2, width=10, height=5 pixels.",
+        "OCR confidence is 70%; its text bounding box is x=11, y=12, width=20, height=6 pixels.",
+        "OCR confidence is 71%; its text bounding box is x=31, y=22, width=30, height=7 pixels.",
+        "OCR confidence is not available; its text bounding box is x=61, y=32, width=40, height=8 pixels.",
+        "OCR confidence is a heuristic and does not guarantee that a label is correct.",
+        "Keep this existing warning.",
+        "Blood flows from the left ventricle into the aorta.",
+    ):
+        assert detail in exported
+
+
 def test_export_includes_unlabelled_ai_analysis_and_its_warnings():
     response = valid_analysis()
     response["labels"] = []

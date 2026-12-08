@@ -20,7 +20,12 @@ from pydantic import ValidationError
 from pytesseract import Output
 from pytesseract.pytesseract import TesseractNotFoundError
 
-from python.models import AnalysisResponse, build_analysis, format_export
+from python.models import (
+    AnalysisResponse,
+    build_analysis,
+    format_export,
+    low_confidence_warning_threshold,
+)
 
 
 logger = logging.getLogger("chitra_saathi.worker")
@@ -47,14 +52,6 @@ def _confidence_threshold() -> float:
         value = float(os.environ.get("OCR_CONFIDENCE_THRESHOLD", "40"))
     except (TypeError, ValueError):
         return 40.0
-    return min(100.0, max(0.0, value))
-
-
-def _low_confidence_warning_threshold() -> float:
-    try:
-        value = float(os.environ.get("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70"))
-    except (TypeError, ValueError):
-        return 70.0
     return min(100.0, max(0.0, value))
 
 
@@ -400,7 +397,7 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
             "No readable text was detected. Review the image or try a clearer, upright copy.",
         )
     else:
-        warning_threshold = _low_confidence_warning_threshold()
+        warning_threshold = low_confidence_warning_threshold()
         low_confidence_labels = [
             label
             for label in labels
