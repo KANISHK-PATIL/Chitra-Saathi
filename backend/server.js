@@ -5,6 +5,13 @@ const express = require("express");
 const helmet = require("helmet");
 const multer = require("multer");
 const { analyzeWithVision } = require("./vision");
+const {
+  GraphError,
+  createGraph,
+  getConnections,
+  lookupComponent,
+  tracePath,
+} = require("./graph");
 
 const app = express();
 const repositoryRoot = path.resolve(__dirname, "..");
@@ -208,6 +215,68 @@ app.post("/export", async (req, res, next) => {
       .send(result.text);
   } catch (error) {
     next(error);
+  }
+});
+
+async function loadGraphRequest(body) {
+  if (
+    !body
+    || typeof body !== "object"
+    || Array.isArray(body)
+    || !body.analysis
+    || typeof body.analysis !== "object"
+    || Array.isArray(body.analysis)
+  ) {
+    throw new RequestError(
+      400,
+      "invalid_analysis",
+      "A valid schema_version 1.0 analysis is required."
+    );
+  }
+  const validated = await runWorker("validate", { analysis: body.analysis });
+  return { graph: createGraph(validated.data), body };
+}
+
+function graphErrorResponse(error, next) {
+  if (error instanceof GraphError) {
+    next(new RequestError(error.status, error.code, error.message));
+    return true;
+  }
+  return false;
+}
+
+app.post("/graph/component", async (req, res, next) => {
+  try {
+    const { graph, body } = await loadGraphRequest(req.body);
+    res.status(200).json(lookupComponent(graph, body.component_id));
+  } catch (error) {
+    if (!graphErrorResponse(error, next)) {
+      next(error);
+    }
+  }
+});
+
+app.post("/graph/connections", async (req, res, next) => {
+  try {
+    const { graph, body } = await loadGraphRequest(req.body);
+    res.status(200).json(getConnections(graph, body.component_id));
+  } catch (error) {
+    if (!graphErrorResponse(error, next)) {
+      next(error);
+    }
+  }
+});
+
+app.post("/graph/trace", async (req, res, next) => {
+  try {
+    const { graph, body } = await loadGraphRequest(req.body);
+    res.status(200).json(
+      tracePath(graph, body.start_component_id, body.end_component_id)
+    );
+  } catch (error) {
+    if (!graphErrorResponse(error, next)) {
+      next(error);
+    }
   }
 });
 
