@@ -1,4 +1,5 @@
 
+
 require("dotenv").config();
 
 const express = require("express");
@@ -6,6 +7,7 @@ const cors = require("cors");
 const helmet = require("helmet");
 
 const audioRoutes = require("./routes/audio.routes");
+const translationRoutes = require("./routes/translationRoutes");
 
 const app = express();
 
@@ -32,6 +34,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/audio", audioRoutes);
+app.use("/api/translation", translationRoutes);
 
 // Start server
 const PORT = process.env.PORT || 5000;
@@ -39,3 +42,4 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Backend running on http://localhost:${PORT}`);
 });
+
