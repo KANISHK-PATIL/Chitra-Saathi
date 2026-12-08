@@ -1,0 +1,33 @@
+
+/* ===== LIGHT THEME ===== */
+
+.app-shell {
+  --color-bg: #fffdfc;
+  --color-surface: #f2ebee;
+  --color-text: #542034;
+  --color-muted: #81767b;
+  --color-border: #ded4d7;
+  --color-primary: #542034;
+  --color-accent: #a66b80;
+}
+
+/* ===== DARK THEME ===== */
+
+.app-shell[data-theme="dark"] {
+  --color-bg: #211820;
+  --color-surface: #30232d;
+  --color-text: #f5e9ed;
+  --color-muted: #c0aab3;
+  --color-border: #493541;
+  --color-primary: #e3b9ca;
+  --color-accent: #c58da4;
+}
+
+/* ===== THEME TRANSITION ===== */
+
+.app-shell {
+  min-height: 100vh;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
