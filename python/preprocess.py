@@ -58,7 +58,13 @@ def _low_confidence_warning_threshold() -> float:
     return min(100.0, max(0.0, value))
 
 
-def _ocr(data: np.ndarray, language: str, timeout: int) -> dict:
+def _ocr(
+    data: np.ndarray,
+    language: str,
+    timeout: int,
+    *,
+    page_segmentation_mode: int = 6,
+) -> dict:
     command = os.environ.get("TESSERACT_CMD")
     if command:
         pytesseract.pytesseract.tesseract_cmd = command
@@ -67,7 +73,7 @@ def _ocr(data: np.ndarray, language: str, timeout: int) -> dict:
         lang=language,
         output_type=Output.DICT,
         timeout=timeout,
-        config="--psm 6",
+        config=f"--psm {page_segmentation_mode}",
     )
 
 
@@ -119,7 +125,13 @@ def _decode_image(
     return raster, width, height, normalized_format
 
 
-def _records(data: dict, width: int, height: int) -> list[dict]:
+def _records(
+    data: dict,
+    width: int,
+    height: int,
+    *,
+    coordinate_scale: int = 1,
+) -> list[dict]:
     records = []
     count = len(data.get("text", []))
     for index in range(count):
@@ -141,10 +153,16 @@ def _records(data: dict, width: int, height: int) -> list[dict]:
             confidence = None
         if box_width <= 0 or box_height <= 0:
             continue
+        right = left + box_width
+        bottom = top + box_height
+        left = math.floor(left / coordinate_scale)
+        top = math.floor(top / coordinate_scale)
+        right = math.ceil(right / coordinate_scale)
+        bottom = math.ceil(bottom / coordinate_scale)
         x1 = max(0, min(left, width - 1))
         y1 = max(0, min(top, height - 1))
-        x2 = max(x1 + 1, min(left + box_width, width))
-        y2 = max(y1 + 1, min(top + box_height, height))
+        x2 = max(x1 + 1, min(right, width))
+        y2 = max(y1 + 1, min(bottom, height))
         records.append(
             {
                 "text": text,
@@ -231,6 +249,11 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
     language = language or os.environ.get("OCR_LANGUAGE", "eng")
     threshold = _confidence_threshold()
     timeout = _positive_int("OCR_TIMEOUT_SECONDS", 15)
+    worker_timeout_seconds = (
+        _positive_int("WORKER_TIMEOUT_MS", 45_000) / 1000
+    )
+    worker_reserve_seconds = min(8, worker_timeout_seconds * 0.15)
+    ocr_budget_seconds = max(0, worker_timeout_seconds - worker_reserve_seconds)
     grayscale = cv2.cvtColor(raster, cv2.COLOR_BGR2GRAY)
     _, preprocessed = cv2.threshold(
         grayscale,
@@ -238,10 +261,59 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
         255,
         cv2.THRESH_BINARY + cv2.THRESH_OTSU,
     )
+    adaptive = None
+    adaptive_scale = 1
+    adaptive_data = None
+    min_dimension = min(grayscale.shape)
+    if min_dimension >= 3:
+        if width * height <= 2_000_000:
+            adaptive_scale = 2
+            adaptive_grayscale = cv2.resize(
+                grayscale,
+                None,
+                fx=adaptive_scale,
+                fy=adaptive_scale,
+                interpolation=cv2.INTER_CUBIC,
+            )
+        else:
+            adaptive_grayscale = grayscale
+        block_size = min(71, max(15, min_dimension // 18))
+        block_size *= adaptive_scale
+        if block_size % 2 == 0:
+            block_size -= 1
+        if block_size > min(adaptive_grayscale.shape):
+            block_size = (
+                min(adaptive_grayscale.shape)
+                if min(adaptive_grayscale.shape) % 2
+                else min(adaptive_grayscale.shape) - 1
+            )
+        if block_size >= 3:
+            adaptive = cv2.adaptiveThreshold(
+                adaptive_grayscale,
+                255,
+                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                cv2.THRESH_BINARY,
+                block_size,
+                12,
+            )
+
+    adaptive_warning = None
+    pass_count = 3 if adaptive is not None else 2
+    if adaptive is not None and ocr_budget_seconds < pass_count:
+        adaptive = None
+        adaptive_warning = (
+            "The adaptive OCR pass was skipped because the worker timeout left "
+            "insufficient time; results from earlier OCR passes were retained."
+        )
+        pass_count = 2
+    pass_timeout = min(
+        timeout,
+        max(1, math.floor(ocr_budget_seconds / pass_count)),
+    )
 
     try:
-        original_data = _ocr(raster, language, timeout)
-        processed_data = _ocr(preprocessed, language, timeout)
+        original_data = _ocr(raster, language, pass_timeout)
+        processed_data = _ocr(preprocessed, language, pass_timeout)
     except (TesseractNotFoundError, FileNotFoundError, OSError) as exc:
         raise WorkerError(
             "ocr_unavailable",
@@ -261,8 +333,43 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
             503,
         ) from exc
 
+    if adaptive is not None:
+        try:
+            adaptive_data = _ocr(
+                adaptive,
+                language,
+                pass_timeout,
+                page_segmentation_mode=11,
+            )
+        except RuntimeError as exc:
+            if "timeout" in str(exc).casefold():
+                adaptive_warning = (
+                    "The adaptive OCR pass timed out; results from earlier OCR "
+                    "passes were retained."
+                )
+            else:
+                adaptive_warning = (
+                    "The adaptive OCR pass failed; results from earlier OCR "
+                    "passes were retained."
+                )
+        except (TesseractNotFoundError, FileNotFoundError, OSError):
+            adaptive_warning = (
+                "The adaptive OCR pass failed; results from earlier OCR "
+                "passes were retained."
+            )
+
     original_records = _records(original_data, width, height)
     processed_records = _records(processed_data, width, height)
+    adaptive_records = (
+        _records(
+            adaptive_data,
+            width,
+            height,
+            coordinate_scale=adaptive_scale,
+        )
+        if adaptive_data
+        else []
+    )
     original_score = sum(
         record["confidence"] is not None and record["confidence"] >= threshold
         for record in original_records
@@ -271,9 +378,17 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
         record["confidence"] is not None and record["confidence"] >= threshold
         for record in processed_records
     )
-    chosen_records = (
-        processed_records if processed_score > original_score else original_records
+    chosen_records = original_records
+    chosen_score = original_score
+    if processed_score > chosen_score:
+        chosen_records = processed_records
+        chosen_score = processed_score
+    adaptive_score = sum(
+        record["confidence"] is not None and record["confidence"] >= threshold
+        for record in adaptive_records
     )
+    if adaptive_score > chosen_score:
+        chosen_records = adaptive_records
     labels = _phrases(chosen_records)
 
     result_warnings = [
@@ -316,6 +431,8 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
                 )
                 + "."
             )
+    if adaptive_warning:
+        result_warnings.append(adaptive_warning)
 
     return build_analysis(
         width=width,
