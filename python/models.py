@@ -182,7 +182,7 @@ def format_export(payload: dict) -> str:
             if connection.needs_review:
                 lines.append("   This relationship needs review.")
     else:
-        lines.append("No relationships were identified.")
+        lines.append("No relationship descriptions are available in this analysis.")
 
     lines.extend(["", "Warnings:"])
     if analysis.warnings:
