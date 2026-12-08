@@ -66,18 +66,28 @@ Without a key, the service remains OCR-only and makes no provider request.
 export VISION_PROVIDER=gemini
 export VISION_API_KEY="your-key"
 # Optional:
-export VISION_MODEL=gemini-2.0-flash
+export VISION_MODEL=gemini-3.6-flash
 export VISION_TIMEOUT_MS=20000
 ```
 
-`GEMINI_API_KEY`, `GEMINI_MODEL`, and `AI_TIMEOUT_MS` are accepted as legacy
-aliases. Never put provider keys in frontend code or commit them to the
-repository. Provider usage may incur charges; this project makes no claim that
-the configured service is free. Images are sent to Gemini whenever a key is
-configured, including images with no OCR labels. Automated tests mock provider
-responses and do not make network or paid API calls. If the provider fails,
-returns malformed data, or references unknown labels/components, the service
-returns validated OCR-only data with a warning.
+`GEMINI_API_KEY` and `GEMINI_MODEL` are accepted as legacy aliases for the API
+key and model; `AI_TIMEOUT_MS` remains an alias for `VISION_TIMEOUT_MS`. The
+default model is `gemini-3.6-flash`; `VISION_MODEL` takes precedence over
+`GEMINI_MODEL`. Never put provider keys in frontend code or commit them to the
+repository. Gemini requests may incur usage charges; check the current provider
+pricing before enabling it. Uploaded images and OCR labels are sent to Gemini
+whenever a server-side key is configured, including when OCR finds no labels.
+Automated tests mock provider responses and make no network or paid API calls.
+If the provider fails, returns malformed data, or references unknown
+labels/components, the service returns validated OCR-only data with a warning.
+
+The existing integration uses `@google/generative-ai` 0.24.1 and its
+`generateContent` request shape (`inlineData` image parts and JSON response
+mode). The SDK is a legacy library; Google recommends its newer `@google/genai`
+SDK. No SDK migration is included here because it would be a broader integration
+change. Gemini 3 guidance recommends leaving temperature at the model default,
+so the request no longer sends the previous explicit low-temperature setting.
+The new model and request have not been tested against a live provider.
 
 ## Limits and known limitations
 
