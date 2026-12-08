@@ -1,6 +1,6 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 
-const DEFAULT_MODEL = "gemini-2.0-flash";
+const DEFAULT_MODEL = "gemini-3.6-flash";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_COMPONENTS = 100;
 const MAX_CONNECTIONS = 200;
@@ -191,7 +191,6 @@ async function requestGeminiProposal({ analysis, imageBytes, mimeType, apiKey, m
       model,
       generationConfig: {
         responseMimeType: "application/json",
-        temperature: 0.1,
         maxOutputTokens: 4096,
       },
     },
