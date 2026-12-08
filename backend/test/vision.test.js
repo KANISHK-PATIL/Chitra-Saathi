@@ -1,6 +1,10 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { analyzeWithVision, visionConfiguration } = require("../vision");
+const {
+  analyzeWithVision,
+  requestGroqProposal,
+  visionConfiguration,
+} = require("../vision");
 
 const analysis = {
   schema_version: "1.0",
@@ -110,6 +114,36 @@ test("vision and legacy environment overrides select the configured model", () =
   assert.equal(preferredModelConfig.model, "preferred-override");
 });
 
+test("Groq configuration uses only GROQ_API_KEY and the Groq model default", () => {
+  const config = visionConfiguration({
+    VISION_PROVIDER: "groq",
+    VISION_API_KEY: "gemini-key-must-not-be-used",
+    GEMINI_API_KEY: "gemini-alias-must-not-be-used",
+    VISION_MODEL: "gemini-model-must-not-be-used",
+    GROQ_API_KEY: "groq-test-key",
+    VISION_TIMEOUT_MS: "15000",
+  });
+  const noKeyConfig = visionConfiguration({
+    VISION_PROVIDER: "groq",
+    VISION_API_KEY: "gemini-key-must-not-be-used",
+    GEMINI_API_KEY: "gemini-alias-must-not-be-used",
+  });
+  const modelOverride = visionConfiguration({
+    VISION_PROVIDER: "groq",
+    GROQ_MODEL: "qwen/custom-vision-model",
+  });
+
+  assert.deepEqual(config, {
+    provider: "groq",
+    apiKey: "groq-test-key",
+    model: "qwen/qwen3.8-27b",
+    timeoutMs: 15000,
+  });
+  assert.equal(noKeyConfig.apiKey, "");
+  assert.equal(noKeyConfig.model, "qwen/qwen3.8-27b");
+  assert.equal(modelOverride.model, "qwen/custom-vision-model");
+});
+
 test("no API key keeps results OCR-only without calling the provider", async () => {
   let called = false;
   const result = await analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
@@ -124,6 +158,32 @@ test("no API key keeps results OCR-only without calling the provider", async () 
   assert.equal(result.usedVision, false);
   assert.equal(result.analysis.components.length, 0);
   assert.ok(result.analysis.warnings.some((warning) => warning.includes("not configured")));
+});
+
+test("Groq without GROQ_API_KEY keeps OCR-only output and never calls a provider", async () => {
+  const groqConfig = visionConfiguration({
+    VISION_PROVIDER: "groq",
+    GEMINI_API_KEY: "gemini-key-must-not-be-used",
+  });
+  let groqCalled = false;
+  let geminiCalled = false;
+  const result = await analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+    config: groqConfig,
+    requestProposal: async () => {
+      geminiCalled = true;
+      return validProposal();
+    },
+    requestGroqProposal: async () => {
+      groqCalled = true;
+      return validProposal();
+    },
+  });
+
+  assert.equal(groqCalled, false);
+  assert.equal(geminiCalled, false);
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.components, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("Groq vision is not configured")));
 });
 
 test("no OCR labels and no API key keeps empty OCR-only results with a warning", async () => {
@@ -145,7 +205,7 @@ test("no OCR labels and no API key keeps empty OCR-only results with a warning",
   assert.ok(result.analysis.warnings.some((warning) => warning.includes("not configured")));
 });
 
-test("successful proposal creates IDs, estimates, references, and review flags in code", async () => {
+test("successful proposal validates components and omits unverified connections", async () => {
   const result = await analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
     config: { provider: "gemini", apiKey: "test-key", model: "test-model", timeoutMs: 1000 },
     requestProposal: async () => validProposal(),
@@ -168,17 +228,11 @@ test("successful proposal creates IDs, estimates, references, and review flags i
     ]
   );
   assert.equal(enriched.components[0].position.description, "Approximate: Upper left region");
-  assert.deepEqual(enriched.connections, [
-    {
-      id: "connection_1",
-      from: "sun",
-      to: "plant",
-      relationship: "Sunlight reaches the plant.",
-      direction: "sun_to_plant",
-      needs_review: true,
-    },
-  ]);
+  assert.deepEqual(enriched.connections, []);
   assert.ok(enriched.warnings.some((warning) => warning.includes("OCR boxes locate text")));
+  assert.ok(enriched.warnings.some((warning) =>
+    warning.includes("AI-generated connections were omitted because they are unverified")
+  ));
 });
 
 test("no OCR labels can still be analyzed with valid unlinked vision components", async () => {
@@ -197,10 +251,88 @@ test("no OCR labels can still be analyzed with valid unlinked vision components"
   assert.deepEqual(result.analysis.labels, []);
   assert.equal(result.analysis.components.length, 3);
   assert.ok(result.analysis.components.every((component) => component.label_ids.length === 0));
-  assert.equal(result.analysis.connections[0].from, "sun");
-  assert.equal(result.analysis.connections[0].to, "plant");
+  assert.deepEqual(result.analysis.connections, []);
   assert.ok(result.analysis.components.every((component) => component.needs_review));
   assert.ok(result.analysis.warnings.some((warning) => warning.includes("need review")));
+  assert.ok(result.analysis.warnings.some((warning) =>
+    warning.includes("AI-generated connections were omitted because they are unverified")
+  ));
+});
+
+test("Groq success validates the proposal and marks generated content for review", async () => {
+  const config = visionConfiguration({
+    VISION_PROVIDER: "groq",
+    GROQ_API_KEY: "groq-test-key",
+  });
+  let requestOptions;
+  const result = await analyzeWithVision(analysis, Buffer.from("diagram-image"), "image/png", {
+    config,
+    requestProposal: async () => {
+      throw new Error("Gemini must not be called for Groq.");
+    },
+    requestGroqProposal: async (options) => {
+      requestOptions = options;
+      return validProposal();
+    },
+  });
+
+  assert.equal(result.usedVision, true);
+  assert.equal(requestOptions.apiKey, "groq-test-key");
+  assert.equal(requestOptions.model, "qwen/qwen3.8-27b");
+  assert.equal(requestOptions.timeoutMs, 20_000);
+  assert.equal(requestOptions.imageBytes.toString(), "diagram-image");
+  assert.equal(result.analysis.diagram.title, "Plant growth");
+  assert.deepEqual(result.analysis.labels, analysis.labels);
+  assert.ok(result.analysis.components.every((component) => component.needs_review));
+  assert.ok(result.analysis.components.every((component) => component.ai_confidence === null));
+  assert.deepEqual(result.analysis.connections, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("need review")));
+  assert.ok(result.analysis.warnings.some((warning) =>
+    warning.includes("AI-generated connections were omitted because they are unverified")
+  ));
+  assert.ok(result.analysis.warnings.some((warning) =>
+    warning.includes("AI-generated connections were omitted because they are unverified")
+  ));
+});
+
+test("Groq chat completions use JSON mode with OCR context and inline image data", async () => {
+  let capturedUrl;
+  let capturedOptions;
+  const proposal = validProposal();
+  const result = await requestGroqProposal({
+    analysis,
+    imageBytes: Buffer.from("image-bytes"),
+    mimeType: "image/png",
+    apiKey: "groq-test-key",
+    model: "qwen/qwen3.8-27b",
+    timeoutMs: 1000,
+    fetchImpl: async (url, options) => {
+      capturedUrl = url;
+      capturedOptions = options;
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify(proposal) } }],
+        }),
+      };
+    },
+  });
+
+  const request = JSON.parse(capturedOptions.body);
+  assert.equal(
+    capturedUrl,
+    "https://api.groq.com/openai/v1/chat/completions"
+  );
+  assert.equal(capturedOptions.method, "POST");
+  assert.equal(capturedOptions.headers.Authorization, "Bearer groq-test-key");
+  assert.deepEqual(request.response_format, { type: "json_object" });
+  assert.match(request.messages[0].content, /OCR labels:.*Sun.*Plant/);
+  assert.equal(request.messages[1].content[1].type, "image_url");
+  assert.equal(
+    request.messages[1].content[1].image_url.url,
+    "data:image/png;base64,aW1hZ2UtYnl0ZXM="
+  );
+  assert.deepEqual(result, proposal);
 });
 
 test("no OCR labels and unavailable vision returns empty OCR-only results with a warning", async () => {
@@ -218,6 +350,109 @@ test("no OCR labels and unavailable vision returns empty OCR-only results with a
   assert.deepEqual(result.analysis.labels, []);
   assert.deepEqual(result.analysis.components, []);
   assert.deepEqual(result.analysis.connections, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
+});
+
+test("Groq rate limits fall back to OCR-only without retrying", async () => {
+  let calls = 0;
+  const result = await withSilentConsole(() =>
+    analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+      config: visionConfiguration({
+        VISION_PROVIDER: "groq",
+        GROQ_API_KEY: "groq-test-key",
+      }),
+      requestGroqProposal: (options) =>
+        requestGroqProposal({
+          ...options,
+          fetchImpl: async () => {
+            calls += 1;
+            return { ok: false, status: 429 };
+          },
+        }),
+    })
+  );
+
+  assert.equal(calls, 1);
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.labels, analysis.labels);
+  assert.deepEqual(result.analysis.components, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
+});
+
+test("Groq request timeouts abort and fall back without retrying", async () => {
+  let calls = 0;
+  const result = await withSilentConsole(() =>
+    analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+      config: {
+        ...visionConfiguration({
+          VISION_PROVIDER: "groq",
+          GROQ_API_KEY: "groq-test-key",
+        }),
+        timeoutMs: 5,
+      },
+      requestGroqProposal: (options) =>
+        requestGroqProposal({
+          ...options,
+          fetchImpl: (_url, { signal }) => {
+            calls += 1;
+            return new Promise((_resolve, reject) => {
+              signal.addEventListener(
+                "abort",
+                () => reject(new Error("request aborted")),
+                { once: true }
+              );
+            });
+          },
+        }),
+    })
+  );
+
+  assert.equal(calls, 1);
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.components, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
+});
+
+test("invalid Groq output falls back to OCR-only", async () => {
+  const invalidProposal = validProposal();
+  invalidProposal.components[0].label_ids = ["unknown-label"];
+  const result = await withSilentConsole(() =>
+    analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+      config: visionConfiguration({
+        VISION_PROVIDER: "groq",
+        GROQ_API_KEY: "groq-test-key",
+      }),
+      requestGroqProposal: async () => invalidProposal,
+    })
+  );
+
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.components, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
+});
+
+test("malformed Groq JSON falls back to OCR-only", async () => {
+  const result = await withSilentConsole(() =>
+    analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+      config: visionConfiguration({
+        VISION_PROVIDER: "groq",
+        GROQ_API_KEY: "groq-test-key",
+      }),
+      requestGroqProposal: (options) =>
+        requestGroqProposal({
+          ...options,
+          fetchImpl: async () => ({
+            ok: true,
+            json: async () => ({
+              choices: [{ message: { content: "{not valid JSON" } }],
+            }),
+          }),
+        }),
+    })
+  );
+
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.components, []);
   assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
 });
 
