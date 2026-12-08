@@ -1,11 +1,15 @@
+require("dotenv").config();
+
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const express = require("express");
+const cors = require("cors");
 const helmet = require("helmet");
 const multer = require("multer");
 const { ChatError, answerDiagramQuestion } = require("./chat");
 const { analyzeWithVision } = require("./vision");
+const audioRoutes = require("./routes/audio.routes");
 
 const app = express();
 const repositoryRoot = path.resolve(__dirname, "..");
@@ -66,7 +70,21 @@ const upload = multer({
 
 app.disable("x-powered-by");
 app.use(helmet());
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || "http://localhost:5173",
+  })
+);
 app.use(express.json({ limit: "1mb", strict: true }));
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    success: true,
+    message: "Chitra Saathi backend is running!",
+  });
+});
+
+app.use("/api/audio", audioRoutes);
 
 function runWorker(action, payload) {
   return new Promise((resolve, reject) => {
