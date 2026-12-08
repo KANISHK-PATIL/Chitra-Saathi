@@ -1,7 +1,9 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 
-const DEFAULT_MODEL = "gemini-3.6-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
+const DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b";
 const DEFAULT_TIMEOUT_MS = 20_000;
+const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
 const MAX_COMPONENTS = 100;
 const MAX_CONNECTIONS = 200;
 
@@ -12,11 +14,18 @@ function positiveInteger(value, fallback) {
 
 function visionConfiguration(env = process.env) {
   const provider = env.VISION_PROVIDER || "gemini";
-  const apiKey = env.VISION_API_KEY || env.GEMINI_API_KEY || "";
+  const isGroq = provider === "groq";
+  const apiKey = isGroq
+    ? env.GROQ_API_KEY || ""
+    : provider === "gemini"
+      ? env.VISION_API_KEY || env.GEMINI_API_KEY || ""
+      : "";
   return {
     provider,
     apiKey,
-    model: env.VISION_MODEL || env.GEMINI_MODEL || DEFAULT_MODEL,
+    model: isGroq
+      ? env.GROQ_MODEL || DEFAULT_GROQ_MODEL
+      : env.VISION_MODEL || env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
     timeoutMs: positiveInteger(
       env.VISION_TIMEOUT_MS || env.AI_TIMEOUT_MS,
       DEFAULT_TIMEOUT_MS
@@ -115,7 +124,7 @@ function validateAndApplyProposal(proposal, analysis) {
     };
   });
 
-  const connections = proposal.connections.map((candidate, index) => {
+  proposal.connections.forEach((candidate, index) => {
     requireObject(
       candidate,
       `connection ${index}`,
@@ -133,27 +142,16 @@ function validateAndApplyProposal(proposal, analysis) {
     ) {
       throw new Error(`Vision response has invalid endpoints for connection ${index}.`);
     }
-    const source = components[fromIndex];
-    const target = components[toIndex];
-    return {
-      id: `connection_${index + 1}`,
-      from: source.id,
-      to: target.id,
-      relationship: requireText(
-        candidate.relationship,
-        `connection ${index} relationship`
-      ),
-      direction: `${source.id}_to_${target.id}`,
-      needs_review: true,
-    };
+    requireText(candidate.relationship, `connection ${index} relationship`);
   });
 
   const warnings = analysis.warnings.filter(
     (warning) => !warning.startsWith("Vision analysis was not performed")
   );
   warnings.push(
-    "AI-generated overview, components, approximate positions, and relationships are estimates and need review. OCR boxes locate text labels only."
+    "AI-generated overview, components, and approximate positions are estimates and need review. OCR boxes locate text labels only."
   );
+  warnings.push("AI-generated connections were omitted because they are unverified.");
 
   return {
     ...analysis,
@@ -164,7 +162,7 @@ function validateAndApplyProposal(proposal, analysis) {
       overview: requireText(proposal.overview, "diagram overview"),
     },
     components,
-    connections,
+    connections: [],
     warnings,
   };
 }
@@ -215,6 +213,62 @@ async function requestGeminiProposal({ analysis, imageBytes, mimeType, apiKey, m
   return JSON.parse(response.response.text());
 }
 
+async function requestGroqProposal({
+  analysis,
+  imageBytes,
+  mimeType,
+  apiKey,
+  model,
+  timeoutMs,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Fetch is unavailable in this Node.js runtime.");
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: createPrompt(analysis) },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Analyze the attached diagram image." },
+              {
+                type: "image_url",
+                image_url: {
+                  url: `data:${mimeType};base64,${imageBytes.toString("base64")}`,
+                },
+              },
+            ],
+          },
+        ],
+        response_format: { type: "json_object" },
+      }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Groq chat completion failed with HTTP ${response.status}.`);
+    }
+    const result = await response.json();
+    const content = result?.choices?.[0]?.message?.content;
+    if (typeof content !== "string") {
+      throw new Error("Groq chat completion returned no JSON content.");
+    }
+    return JSON.parse(content);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function analyzeWithVision(
   analysis,
   imageBytes,
@@ -222,9 +276,15 @@ async function analyzeWithVision(
   {
     config = visionConfiguration(),
     requestProposal = requestGeminiProposal,
+    requestGroqProposal: requestGroqProposalImpl = requestGroqProposal,
   } = {}
 ) {
   if (!config.apiKey) {
+    const providerName = config.provider === "groq"
+      ? "Groq"
+      : config.provider === "gemini"
+        ? "Gemini"
+        : "Vision";
     return {
       analysis: {
         ...analysis,
@@ -232,17 +292,20 @@ async function analyzeWithVision(
           ...analysis.warnings.filter(
             (warning) => !warning.startsWith("Vision analysis was not performed")
           ),
-          "Vision analysis is not configured; this response contains OCR-only results.",
+          `${providerName} vision is not configured; this response contains OCR-only results.`,
         ],
       },
       usedVision: false,
     };
   }
   try {
-    if (config.provider !== "gemini") {
+    if (config.provider !== "gemini" && config.provider !== "groq") {
       throw new Error(`Unsupported vision provider: ${config.provider}`);
     }
-    const proposal = await requestProposal({
+    const providerRequest = config.provider === "groq"
+      ? requestGroqProposalImpl
+      : requestProposal;
+    const proposal = await providerRequest({
       analysis,
       imageBytes,
       mimeType,
@@ -254,8 +317,8 @@ async function analyzeWithVision(
       analysis: validateAndApplyProposal(proposal, analysis),
       usedVision: true,
     };
-  } catch (error) {
-    console.error("Optional vision analysis failed; returning OCR-only results:", error);
+  } catch {
+    console.error("Optional vision analysis failed; returning OCR-only results.");
     return {
       analysis: {
         ...analysis,
@@ -273,6 +336,7 @@ async function analyzeWithVision(
 
 module.exports = {
   analyzeWithVision,
+  requestGroqProposal,
   validateAndApplyProposal,
   visionConfiguration,
 };
