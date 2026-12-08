@@ -22,6 +22,7 @@ from pytesseract.pytesseract import TesseractNotFoundError
 
 from python.models import (
     AnalysisResponse,
+    apply_corrections,
     build_analysis,
     format_export,
     low_confidence_warning_threshold,
@@ -448,6 +449,20 @@ def handle_request(request: dict) -> dict:
         except (ValueError, TypeError) as exc:
             raise WorkerError("invalid_image", "The uploaded image is invalid.", 400) from exc
         return {"data": analyze_bytes(content).model_dump(mode="json", by_alias=True)}
+    if action == "correct":
+        analysis = request.get("analysis")
+        corrections = request.get("corrections")
+        if not isinstance(analysis, dict):
+            raise WorkerError("invalid_analysis", "A valid analysis JSON body is required.", 400)
+        try:
+            data = apply_corrections(analysis, corrections)
+        except (ValidationError, ValueError, TypeError) as exc:
+            raise WorkerError(
+                "invalid_correction",
+                "The corrections are invalid or produced an invalid schema_version 1.0 analysis.",
+                400,
+            ) from exc
+        return {"data": data}
     if action == "export":
         payload = request.get("analysis")
         if not isinstance(payload, dict):

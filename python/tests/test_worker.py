@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from copy import deepcopy
 
 import pytest
 from PIL import Image
@@ -8,7 +9,7 @@ from pytesseract.pytesseract import TesseractNotFoundError
 from pydantic import ValidationError
 
 from python import preprocess
-from python.models import AnalysisResponse, format_export
+from python.models import AnalysisResponse, apply_corrections, format_export
 
 
 def png_bytes(width: int = 120, height: int = 80) -> bytes:
@@ -323,6 +324,185 @@ def test_schema_rejects_non_reviewed_ai_estimates():
 
     with pytest.raises(ValidationError):
         AnalysisResponse.model_validate(response)
+
+
+def test_corrections_preserve_originals_and_add_unrated_manual_label_and_connection():
+    original = valid_analysis()
+    before = deepcopy(original)
+    corrected = apply_corrections(
+        original,
+        {
+            "labels": [
+                {
+                    "source_label_id": "label_1",
+                    "text": "Corrected ventricle label",
+                    "component_id": "left_ventricle",
+                }
+            ],
+            "components": [
+                {
+                    "id": "aorta",
+                    "name": "Aortic artery",
+                    "description": "A corrected user-supplied description.",
+                },
+                {
+                    "name": "Vena cava",
+                    "description": "A manually supplied component.",
+                    "position_description": "Approximate: upper region",
+                    "label_ids": [],
+                },
+            ],
+            "connections": [
+                {
+                    "from": "manual_component_1",
+                    "to": "left_ventricle",
+                    "relationship": "User-supplied relationship.",
+                }
+            ],
+        },
+    )
+
+    assert original == before
+    assert corrected["schema_version"] == "1.0"
+    assert corrected["labels"][:2] == before["labels"]
+    manual_label = corrected["labels"][2]
+    assert manual_label["id"] == "manual_label_1"
+    assert manual_label["text"] == "Corrected ventricle label"
+    assert manual_label["ocr_confidence"] is None
+    assert manual_label["bounding_box"] == before["labels"][0]["bounding_box"]
+    ventricle = corrected["components"][0]
+    assert manual_label["id"] in ventricle["label_ids"]
+    assert ventricle["needs_review"] is True
+    aorta = corrected["components"][1]
+    assert aorta["name"] == "Aortic artery"
+    assert aorta["description"] == "A corrected user-supplied description."
+    assert aorta["ai_confidence"] is None
+    assert aorta["needs_review"] is True
+    manual_component = corrected["components"][2]
+    assert manual_component["id"] == "manual_component_1"
+    assert manual_component["name"] == "Vena cava"
+    assert manual_component["ai_confidence"] is None
+    assert manual_component["needs_review"] is True
+    manual_connection = corrected["connections"][1]
+    assert manual_connection == {
+        "id": "manual_connection_1",
+        "from": "manual_component_1",
+        "to": "left_ventricle",
+        "relationship": "User-supplied relationship.",
+        "direction": "manual_component_1_to_left_ventricle",
+        "needs_review": True,
+    }
+    assert any("original OCR labels were preserved" in warning for warning in corrected["warnings"])
+    assert any("not independently verified" in warning for warning in corrected["warnings"])
+    AnalysisResponse.model_validate(corrected)
+
+    exported = format_export(corrected)
+    assert "Corrected ventricle label" in exported
+    assert "User-supplied relationship." in exported
+    assert "Human-supplied connections" in exported
+
+
+def test_ocr_only_analysis_can_receive_user_supplied_components_and_connections():
+    source = valid_analysis()
+    source["labels"] = []
+    source["components"] = []
+    source["connections"] = []
+    corrected = apply_corrections(
+        source,
+        {
+            "components": [
+                {
+                    "name": "Part A",
+                    "description": "Manually described part A.",
+                    "position_description": "Approximate: left side",
+                },
+                {
+                    "name": "Part B",
+                    "description": "Manually described part B.",
+                    "position_description": "Approximate: right side",
+                },
+            ],
+            "connections": [
+                {
+                    "from": "manual_component_1",
+                    "to": "manual_component_2",
+                    "relationship": "Human-supplied directed relationship.",
+                }
+            ],
+        },
+    )
+
+    assert corrected["labels"] == []
+    assert [component["id"] for component in corrected["components"]] == [
+        "manual_component_1",
+        "manual_component_2",
+    ]
+    assert corrected["connections"][0]["from"] == "manual_component_1"
+    assert corrected["connections"][0]["to"] == "manual_component_2"
+    assert all(component["needs_review"] for component in corrected["components"])
+    AnalysisResponse.model_validate(corrected)
+
+
+@pytest.mark.parametrize(
+    "corrections",
+    [
+        {"labels": [{"source_label_id": "missing", "text": "Corrected"}]},
+        {"components": [{"id": "missing", "name": "Unknown"}]},
+        {
+            "components": [
+                {
+                    "name": "Invalid part",
+                    "description": "References a missing label.",
+                    "position_description": "Unknown",
+                    "label_ids": ["missing"],
+                }
+            ]
+        },
+        {"connections": [{"from": "left_ventricle", "to": "missing", "relationship": "Unknown"}]},
+    ],
+)
+def test_corrections_reject_invalid_references(corrections):
+    with pytest.raises(ValueError):
+        apply_corrections(valid_analysis(), corrections)
+
+
+def test_worker_correct_action_returns_schema_and_rejects_invalid_references():
+    source = valid_analysis()
+    result = preprocess.handle_request(
+        {
+            "action": "correct",
+            "analysis": source,
+            "corrections": {
+                "connections": [
+                    {
+                        "from": "left_ventricle",
+                        "to": "aorta",
+                        "relationship": "Human-supplied connection.",
+                    }
+                ]
+            },
+        }
+    )
+    assert result["data"]["connections"][-1]["needs_review"] is True
+    assert source["connections"] == valid_analysis()["connections"]
+
+    with pytest.raises(preprocess.WorkerError) as error:
+        preprocess.handle_request(
+            {
+                "action": "correct",
+                "analysis": source,
+                "corrections": {
+                    "connections": [
+                        {
+                            "from": "left_ventricle",
+                            "to": "missing",
+                            "relationship": "Invalid connection.",
+                        }
+                    ]
+                },
+            }
+        )
+    assert error.value.code == "invalid_correction"
 
 
 def test_export_preserves_utf8_positions_order_relationships_and_warnings():

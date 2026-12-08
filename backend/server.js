@@ -4,6 +4,7 @@ const path = require("node:path");
 const express = require("express");
 const helmet = require("helmet");
 const multer = require("multer");
+const { ChatError, answerDiagramQuestion } = require("./chat");
 const { analyzeWithVision } = require("./vision");
 
 const app = express();
@@ -207,6 +208,36 @@ app.post("/export", async (req, res, next) => {
       .set("Content-Disposition", 'attachment; filename="diagram-analysis.txt"')
       .send(result.text);
   } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/correct", async (req, res, next) => {
+  try {
+    const result = await runWorker("correct", {
+      analysis: req.body?.analysis,
+      corrections: req.body?.corrections,
+    });
+    res.status(200).json(result.data);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/chat", async (req, res, next) => {
+  try {
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new RequestError(400, "invalid_chat_request", "Provide an analysis and a question.");
+    }
+    const validated = await runWorker("validate", { analysis: body.analysis });
+    const result = await answerDiagramQuestion(validated.data, body.question);
+    res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof ChatError) {
+      next(new RequestError(error.status, error.code, error.message));
+      return;
+    }
     next(error);
   }
 });

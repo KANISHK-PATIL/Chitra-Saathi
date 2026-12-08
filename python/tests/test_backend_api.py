@@ -59,10 +59,12 @@ def api_server():
             "TESSERACT_CMD": "/path/that/does/not/exist/tesseract",
             "MAX_UPLOAD_BYTES": "2048",
             "MAX_IMAGE_PIXELS": "10000",
+            "VISION_PROVIDER": "groq",
         }
     )
     environment.pop("VISION_API_KEY", None)
     environment.pop("GEMINI_API_KEY", None)
+    environment.pop("GROQ_API_KEY", None)
     process = subprocess.Popen(
         ["node", "server.js"],
         cwd=BACKEND,
@@ -280,3 +282,94 @@ def test_export_rejects_old_internal_contract(api_server):
 
     assert status == 400
     assert json.loads(response)["code"] == "invalid_diagram"
+
+
+def test_correct_endpoint_returns_validated_copy_and_exports_corrections(api_server):
+    source = _valid_analysis()
+    request_payload = {
+        "analysis": source,
+        "corrections": {
+            "labels": [
+                {
+                    "source_label_id": "label_1",
+                    "text": "Évaporation corrigée",
+                    "component_id": "evaporation",
+                }
+            ],
+            "components": [
+                {
+                    "name": "Cloud",
+                    "description": "A manually supplied component.",
+                    "position_description": "Approximate: upper region",
+                    "label_ids": [],
+                }
+            ],
+            "connections": [
+                {
+                    "from": "manual_component_1",
+                    "to": "condensation",
+                    "relationship": "User-supplied directed relationship.",
+                }
+            ],
+        },
+    }
+    status, _headers, response = _request(
+        api_server,
+        "/correct",
+        json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+    )
+    corrected = json.loads(response)
+
+    assert status == 200
+    assert corrected["schema_version"] == "1.0"
+    assert corrected["labels"][0] == source["labels"][0]
+    assert corrected["labels"][-1]["text"] == "Évaporation corrigée"
+    assert corrected["labels"][-1]["ocr_confidence"] is None
+    assert corrected["components"][-1]["id"] == "manual_component_1"
+    assert corrected["connections"][-1]["needs_review"] is True
+    assert any("not independently verified" in warning for warning in corrected["warnings"])
+
+    export_status, _headers, export_response = _request(
+        api_server,
+        "/export",
+        json.dumps(corrected, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+    )
+    exported = export_response.decode("utf-8")
+    assert export_status == 200
+    assert "Évaporation corrigée" in exported
+    assert "User-supplied directed relationship." in exported
+    assert "Human-supplied connections" in exported
+
+
+def test_correct_and_chat_endpoints_return_clear_errors(api_server):
+    invalid_correction = {
+        "analysis": _valid_analysis(),
+        "corrections": {
+            "connections": [
+                {
+                    "from": "evaporation",
+                    "to": "unknown",
+                    "relationship": "Invalid reference.",
+                }
+            ]
+        },
+    }
+    correction_status, _headers, correction_response = _request(
+        api_server,
+        "/correct",
+        json.dumps(invalid_correction).encode("utf-8"),
+        "application/json",
+    )
+    assert correction_status == 400
+    assert json.loads(correction_response)["code"] == "invalid_correction"
+
+    chat_status, _headers, chat_response = _request(
+        api_server,
+        "/chat",
+        json.dumps({"analysis": _valid_analysis(), "question": "What is shown?"}).encode("utf-8"),
+        "application/json",
+    )
+    assert chat_status == 503
+    assert json.loads(chat_response)["code"] == "chat_unavailable"

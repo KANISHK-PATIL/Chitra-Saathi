@@ -122,6 +122,201 @@ def build_analysis(
     return AnalysisResponse.model_validate(response)
 
 
+def _correction_object(value: object, field: str, allowed_fields: set[str]) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object")
+    unsupported = set(value) - allowed_fields
+    if unsupported:
+        raise ValueError(f"{field} contains unsupported fields")
+    return value
+
+
+def _correction_text(value: object, field: str, max_length: int = 1200) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+        raise ValueError(f"{field} must be non-empty text of at most {max_length} characters")
+    return value.strip()
+
+
+def apply_corrections(analysis_payload: dict, corrections_payload: dict) -> dict:
+    analysis = AnalysisResponse.model_validate(analysis_payload)
+    corrections = _correction_object(
+        corrections_payload,
+        "corrections",
+        {"labels", "components", "connections"},
+    )
+    label_corrections = corrections.get("labels", [])
+    component_corrections = corrections.get("components", [])
+    manual_connections = corrections.get("connections", [])
+    if not all(
+        isinstance(items, list)
+        for items in (label_corrections, component_corrections, manual_connections)
+    ):
+        raise ValueError("labels, components, and connections corrections must be arrays")
+    if not label_corrections and not component_corrections and not manual_connections:
+        raise ValueError("At least one correction or manual connection is required")
+
+    result = analysis.model_dump(mode="json", by_alias=True)
+    label_ids = {label["id"] for label in result["labels"]}
+    component_by_id = {component["id"]: component for component in result["components"]}
+    component_ids = set(component_by_id)
+    connection_ids = {connection["id"] for connection in result["connections"]}
+    used_source_labels: set[str] = set()
+
+    def next_id(prefix: str, used_ids: set[str]) -> str:
+        index = 1
+        while f"{prefix}_{index}" in used_ids:
+            index += 1
+        new_id = f"{prefix}_{index}"
+        used_ids.add(new_id)
+        return new_id
+
+    def append_warning(warning: str) -> None:
+        if warning not in result["warnings"]:
+            result["warnings"].append(warning)
+
+    updated_components: set[str] = set()
+    for index, value in enumerate(component_corrections):
+        correction = _correction_object(
+            value,
+            f"component correction {index}",
+            {"id", "name", "description", "position_description", "label_ids"},
+        )
+        if "id" in correction:
+            component_id = _correction_text(correction["id"], "component id", 200)
+            component = component_by_id.get(component_id)
+            if component is None:
+                raise ValueError(f"component correction {index} references an unknown component")
+            if component_id in updated_components:
+                raise ValueError(f"component {component_id} is corrected more than once")
+            if "label_ids" in correction:
+                raise ValueError("label_ids can only be supplied when adding a component")
+            updates = set(correction) - {"id"}
+            if not updates:
+                raise ValueError(f"component correction {index} contains no changes")
+            updated_components.add(component_id)
+            if "name" in correction:
+                component["name"] = _correction_text(correction["name"], "component name", 300)
+            if "description" in correction:
+                component["description"] = _correction_text(
+                    correction["description"], "component description", 2000
+                )
+            if "position_description" in correction:
+                component["position"] = {
+                    "description": _correction_text(
+                        correction["position_description"], "position description", 500
+                    )
+                }
+            component["ai_confidence"] = None
+            component["needs_review"] = True
+            continue
+
+        required_fields = {"name", "description", "position_description"}
+        if not required_fields.issubset(correction):
+            raise ValueError(
+                f"new component {index} requires name, description, and position_description"
+            )
+        new_label_ids = correction.get("label_ids", [])
+        if (
+            not isinstance(new_label_ids, list)
+            or any(not isinstance(label_id, str) or label_id not in label_ids for label_id in new_label_ids)
+            or len(new_label_ids) != len(set(new_label_ids))
+        ):
+            raise ValueError(f"new component {index} references invalid label IDs")
+        component_id = next_id("manual_component", component_ids)
+        component = {
+            "id": component_id,
+            "name": _correction_text(correction["name"], "component name", 300),
+            "description": _correction_text(
+                correction["description"], "component description", 2000
+            ),
+            "position": {
+                "description": _correction_text(
+                    correction["position_description"], "position description", 500
+                )
+            },
+            "label_ids": list(new_label_ids),
+            "ai_confidence": None,
+            "needs_review": True,
+        }
+        component_by_id[component_id] = component
+        result["components"].append(component)
+
+    for index, value in enumerate(label_corrections):
+        correction = _correction_object(
+            value,
+            f"label correction {index}",
+            {"source_label_id", "text", "component_id"},
+        )
+        source_id = _correction_text(correction.get("source_label_id"), "source_label_id", 200)
+        if source_id not in label_ids:
+            raise ValueError(f"label correction {index} references an unknown source label")
+        if source_id in used_source_labels:
+            raise ValueError(f"label {source_id} is corrected more than once")
+        used_source_labels.add(source_id)
+
+        component_id = correction.get("component_id")
+        if component_id is not None:
+            component_id = _correction_text(component_id, "component_id", 200)
+            if component_id not in component_by_id:
+                raise ValueError(f"label correction {index} references an unknown component")
+
+        manual_id = next_id("manual_label", label_ids)
+        source_label = next(label for label in result["labels"] if label["id"] == source_id)
+        result["labels"].append(
+            {
+                "id": manual_id,
+                "text": _correction_text(correction.get("text"), "corrected label text", 1000),
+                "bounding_box": dict(source_label["bounding_box"]),
+                "ocr_confidence": None,
+            }
+        )
+        if component_id is not None:
+            component = component_by_id[component_id]
+            if manual_id not in component["label_ids"]:
+                component["label_ids"].append(manual_id)
+            component["ai_confidence"] = None
+            component["needs_review"] = True
+
+    for index, value in enumerate(manual_connections):
+        connection = _correction_object(
+            value,
+            f"manual connection {index}",
+            {"from", "to", "relationship"},
+        )
+        source_id = _correction_text(connection.get("from"), "connection from", 200)
+        target_id = _correction_text(connection.get("to"), "connection to", 200)
+        if source_id not in component_by_id or target_id not in component_by_id:
+            raise ValueError(f"manual connection {index} references an unknown component")
+        connection_id = next_id("manual_connection", connection_ids)
+        result["connections"].append(
+            {
+                "id": connection_id,
+                "from": source_id,
+                "to": target_id,
+                "relationship": _correction_text(
+                    connection.get("relationship"), "relationship", 2000
+                ),
+                "direction": f"{source_id}_to_{target_id}",
+                "needs_review": True,
+            }
+        )
+
+    if label_corrections:
+        append_warning(
+            "User-corrected labels were added separately with no OCR confidence; original OCR labels were preserved."
+        )
+    if component_corrections:
+        append_warning(
+            "User-corrected or manually supplied component details remain marked for review and are not independently verified."
+        )
+    if manual_connections:
+        append_warning(
+            "Human-supplied connections are stored as provided, remain marked for review, and are not independently verified by the system."
+        )
+
+    return AnalysisResponse.model_validate(result).model_dump(mode="json", by_alias=True)
+
+
 def _sentence(text: str) -> str:
     return text.rstrip(".!?") + "."
 

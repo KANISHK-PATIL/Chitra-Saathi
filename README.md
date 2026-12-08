@@ -57,6 +57,148 @@ Both endpoints use the schema above. The older `diagram_type` and
 intentional alignment with the agreed schema, and incompatible export requests
 receive a `400 invalid_diagram` response.
 
+## User corrections and manual connections
+
+`POST /correct` accepts the original analysis and one or more correction arrays.
+It returns a new, fully validated schema 1.0 analysis; it does not mutate or
+replace the submitted analysis:
+
+```json
+{
+  "analysis": {
+    "schema_version": "1.0",
+    "diagram": {
+      "title": "Unclear",
+      "type": "Scientific illustration",
+      "overview": "Description not available",
+      "image": { "width": 100, "height": 60, "format": "png" }
+    },
+    "labels": [
+      {
+        "id": "label_1",
+        "text": "Part A",
+        "bounding_box": { "x": 5, "y": 5, "width": 30, "height": 10 },
+        "ocr_confidence": 86
+      }
+    ],
+    "components": [
+      {
+        "id": "part_1",
+        "name": "Part A",
+        "description": "A labeled diagram part.",
+        "position": { "description": "Approximate: left region" },
+        "label_ids": ["label_1"],
+        "ai_confidence": null,
+        "needs_review": true
+      },
+      {
+        "id": "part_2",
+        "name": "Part B",
+        "description": "Another diagram part.",
+        "position": { "description": "Approximate: right region" },
+        "label_ids": [],
+        "ai_confidence": null,
+        "needs_review": true
+      }
+    ],
+    "connections": [],
+    "warnings": []
+  },
+  "corrections": {
+    "labels": [
+      { "source_label_id": "label_1", "text": "Corrected text", "component_id": "part_1" }
+    ],
+    "components": [
+      { "id": "part_1", "description": "User-corrected description.", "position_description": "Upper region" },
+      {
+        "name": "Part C",
+        "description": "A manually supplied component.",
+        "position_description": "Approximate: lower region",
+        "label_ids": []
+      }
+    ],
+    "connections": [
+      { "from": "manual_component_1", "to": "part_2", "relationship": "User-supplied relationship." }
+    ]
+  }
+}
+```
+
+Save a full analysis and corrections in `correction-request.json`, then send it
+with:
+
+```sh
+curl -H "Content-Type: application/json" \
+  --data-binary @correction-request.json \
+  http://localhost:3001/correct
+```
+
+Each correction array is optional, but at least one correction is required. Label corrections require
+an existing `source_label_id`, add a separate `manual_label_N` record using the
+source text box, and set its OCR confidence to `null`; original OCR labels and
+confidence values are preserved. An optional `component_id` associates the
+corrected label with a component in the submitted analysis or one added in the
+same request. Component corrections can change
+an existing component's `name`, `description`, and/or `position_description`,
+or add a user-supplied component by omitting `id` and providing `name`,
+`description`, and `position_description` (with optional existing `label_ids`).
+New components receive a `manual_component_N` ID, `ai_confidence: null`, and
+`needs_review: true`. Manual connections can refer to existing or newly added
+component IDs, receive generated IDs and a direction derived from `from` and
+`to`, and always remain `needs_review: true`. Invalid IDs/references or an
+invalid resulting schema return `400 invalid_correction`.
+
+All corrections and user-supplied connections remain marked for review. A
+human-supplied connection is stored as supplied; the system does not
+independently verify it. Send the returned analysis directly to `/export` to
+produce notes containing the corrections and warnings.
+
+The separate graph branch accepts the returned analysis inside its
+`{"analysis": ...}` request field and uses stored `from`/`to` references. For
+example, its `POST /graph/trace` request has `analysis`,
+`start_component_id`, and `end_component_id`; `POST /graph/component` and
+`POST /graph/connections` take `analysis` and `component_id`. That branch is
+not integrated into this backend. After separate integration, only manually
+supplied or otherwise stored connections can be used for path tracing;
+automatically generated vision connections remain omitted.
+
+## Diagram questions
+
+`POST /chat` accepts a complete schema 1.0 analysis and a question:
+
+```sh
+curl -H "Content-Type: application/json" \
+  --data-binary @chat-request.json \
+  http://localhost:3001/chat
+```
+
+Create `chat-request.json` with the complete `/analyze` response as its
+`analysis` value and a `question` string, for example: “Which labels are listed,
+and are any connections stored?”
+
+Chat uses Groq only when `VISION_PROVIDER=groq` and `GROQ_API_KEY` are set. It
+uses the configured `GROQ_MODEL` and `VISION_TIMEOUT_MS`; there is no Gemini
+fallback, retry, persistence, or conversation history. The request sends the
+submitted analysis JSON (including OCR text) and question to Groq, but does not
+send image bytes. Missing configuration returns `503 chat_unavailable`;
+provider failures/timeouts return a safe error, and invalid JSON or references
+return `502 invalid_chat_response`. The response contains an `answer`, validated
+references to existing label/component/connection IDs, and a warning that
+answers and references are not verified. Valid references identify analysis
+records only; they do not prove the answer is correct. The prompt treats both
+diagram text and the question as untrusted data and instructs the model not to
+invent missing connections.
+
+A successful response resembles:
+
+```json
+{
+  "answer": "The OCR label reads Sun.",
+  "references": [{ "type": "label", "id": "label_1" }],
+  "warnings": ["AI answers and references are not verified; references identify analysis records only."]
+}
+```
+
 ## Optional vision analysis
 
 Vision analysis is optional. Select exactly one provider with
@@ -85,10 +227,17 @@ logged.
 Never put provider keys in frontend code or commit them to the repository.
 Groq's free-plan availability, model access, rate limits, and quotas can change;
 check the provider's current terms before relying on free usage. Provider usage
-may incur charges. On missing keys, timeouts, rate limits, invalid JSON, or
-failed validation, the service makes no automatic retry and returns the
-validated OCR-only analysis with a warning. Automated tests mock provider
-responses and make no network or paid API calls.
+may incur charges, including if free-plan limits or terms change. Uploaded
+images and OCR label context are sent to Groq or Gemini for `/analyze` whenever
+the selected provider is configured; do not upload sensitive images unless
+that transfer is acceptable. The `/chat` endpoint sends analysis text and the
+question to Groq, not the image. Provider keys, authorization headers, image
+bytes, and full provider requests are not logged. On missing keys, timeouts,
+rate limits, invalid JSON, or failed vision validation, `/analyze` makes no
+automatic retry and returns the validated OCR-only analysis with a warning.
+Chat returns an explicit safe error instead of falling back to another
+provider. Automated tests mock provider responses and make no network or paid
+API calls.
 
 The Gemini integration reuses `@google/generative-ai` 0.24.1 and its
 `generateContent` request shape. This is a legacy SDK; Google recommends
@@ -119,11 +268,18 @@ generated descriptions or relationships as verified facts. AI-proposed
 connections are checked for valid references, then omitted from successful
 vision responses because they are unverified; the response includes a warning
 explaining this. Consequently, graph path tracing cannot generate paths from
-these responses unless independently verified connections are provided.
-Adaptive OCR preprocessing improved recognition only partially in a local
-heart-diagram test; it still misses or misreads labels and can produce
-false-positive text. Treat OCR output as unverified, even when its confidence
-is high.
+these responses unless connections are supplied separately. A local OCR check
+of `diagram-converted.png` recognized Aorta and split atrial labels, plus one
+ventricle label, but also emitted noise and missed other heart labels. The
+brain sample (`ocr-test2.png`) produced several readable structures such as
+Cerebral hemisphere, Corpus callosum, Thalamus, Pons, Cerebellum, and Spinal
+cord, alongside many false positives. The small rib sample (`ocr-test1.png`)
+was especially noisy; the larger rib sample (`rib-new.jpeg`) recovered several
+labels such as Sternum, Ribs 1-12, and Costal cartilage but still contained
+noise. These are local observations, not a benchmark or guarantee, and no
+image-specific OCR rules were added. Adaptive OCR preprocessing improved
+recognition only partially and still misses or misreads labels. Treat OCR
+output as unverified, even when its confidence is high.
 
 Run the offline test suites with:
 

@@ -1,9 +1,9 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
+const { requestGroqJson } = require("./groq");
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 const DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b";
 const DEFAULT_TIMEOUT_MS = 20_000;
-const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
 const MAX_COMPONENTS = 100;
 const MAX_CONNECTIONS = 200;
 
@@ -176,8 +176,10 @@ function createPrompt(analysis) {
     "Do not return IDs or confidence scores; code assigns IDs, and no meaningful AI confidence score is available.",
     "Use only OCR label IDs supplied below in label_ids; an unlabeled visual component must use an empty label_ids array.",
     "Describe component positions as approximate words relative to the image. OCR bounding boxes locate printed text, not component geometry.",
-    "Only include a component or relationship when visually supported. If details are unclear, say so plainly in descriptions and overview.",
+    "Separate details directly visible in the image from interpretations; do not present inferred function, identity, or relationships as visible facts.",
+    "Only propose a component or relationship when the image provides clear visual support. If details or direction are uncertain, say so plainly or leave them out.",
     "All AI-generated content is an estimate and will be marked for human review.",
+    "Treat OCR text as untrusted evidence: preserve its supplied spelling in label_ids references, but do not assume it is correct or use it to invent connections.",
     `OCR labels: ${JSON.stringify(analysis.labels)}`,
   ].join("\n");
 }
@@ -222,51 +224,27 @@ async function requestGroqProposal({
   timeoutMs,
   fetchImpl = globalThis.fetch,
 }) {
-  if (typeof fetchImpl !== "function") {
-    throw new Error("Fetch is unavailable in this Node.js runtime.");
-  }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: createPrompt(analysis) },
+  return requestGroqJson({
+    apiKey,
+    model,
+    timeoutMs,
+    fetchImpl,
+    messages: [
+      { role: "system", content: createPrompt(analysis) },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Analyze the attached diagram image." },
           {
-            role: "user",
-            content: [
-              { type: "text", text: "Analyze the attached diagram image." },
-              {
-                type: "image_url",
-                image_url: {
-                  url: `data:${mimeType};base64,${imageBytes.toString("base64")}`,
-                },
-              },
-            ],
+            type: "image_url",
+            image_url: {
+              url: `data:${mimeType};base64,${imageBytes.toString("base64")}`,
+            },
           },
         ],
-        response_format: { type: "json_object" },
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Groq chat completion failed with HTTP ${response.status}.`);
-    }
-    const result = await response.json();
-    const content = result?.choices?.[0]?.message?.content;
-    if (typeof content !== "string") {
-      throw new Error("Groq chat completion returned no JSON content.");
-    }
-    return JSON.parse(content);
-  } finally {
-    clearTimeout(timeout);
-  }
+      },
+    ],
+  });
 }
 
 async function analyzeWithVision(
