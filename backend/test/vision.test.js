@@ -74,12 +74,30 @@ async function withSilentConsole(callback) {
   }
 }
 
-test("vision configuration reads only server-side provider settings", () => {
+test("vision configuration defaults to gemini-3.6-flash", () => {
+  const config = visionConfiguration({});
+
+  assert.deepEqual(config, {
+    provider: "gemini",
+    apiKey: "",
+    model: "gemini-3.6-flash",
+    timeoutMs: 20_000,
+  });
+});
+
+test("vision and legacy environment overrides select the configured model", () => {
   const config = visionConfiguration({
     VISION_PROVIDER: "gemini",
     VISION_API_KEY: "test-key",
     VISION_MODEL: "test-model",
     VISION_TIMEOUT_MS: "12000",
+  });
+  const legacyModelConfig = visionConfiguration({
+    GEMINI_MODEL: "legacy-override",
+  });
+  const preferredModelConfig = visionConfiguration({
+    VISION_MODEL: "preferred-override",
+    GEMINI_MODEL: "legacy-override",
   });
 
   assert.deepEqual(config, {
@@ -88,6 +106,8 @@ test("vision configuration reads only server-side provider settings", () => {
     model: "test-model",
     timeoutMs: 12000,
   });
+  assert.equal(legacyModelConfig.model, "legacy-override");
+  assert.equal(preferredModelConfig.model, "preferred-override");
 });
 
 test("no API key keeps results OCR-only without calling the provider", async () => {
@@ -198,6 +218,22 @@ test("no OCR labels and unavailable vision returns empty OCR-only results with a
   assert.deepEqual(result.analysis.labels, []);
   assert.deepEqual(result.analysis.components, []);
   assert.deepEqual(result.analysis.connections, []);
+  assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
+});
+
+test("provider failures preserve OCR results and add an OCR-only warning", async () => {
+  const result = await withSilentConsole(() =>
+    analyzeWithVision(analysis, Buffer.from("image"), "image/png", {
+      config: { provider: "gemini", apiKey: "test-key", model: "test-model", timeoutMs: 1000 },
+      requestProposal: async () => {
+        throw new Error("provider request failed");
+      },
+    })
+  );
+
+  assert.equal(result.usedVision, false);
+  assert.deepEqual(result.analysis.labels, analysis.labels);
+  assert.deepEqual(result.analysis.components, []);
   assert.ok(result.analysis.warnings.some((warning) => warning.includes("OCR-only results")));
 });
 
