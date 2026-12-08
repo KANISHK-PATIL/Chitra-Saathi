@@ -4,13 +4,14 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
+
 const audioRoutes = require("./routes/audio.routes");
+
 const app = express();
 
 // Security middleware
 app.use(helmet());
 
-app.use("/api/audio", audioRoutes);
 
 // Allow requests from your Vite frontend
 app.use(
@@ -29,6 +30,8 @@ app.get("/api/health", (req, res) => {
     message: "Chitra Saathi backend is running!"
   });
 });
+
+app.use("/api/audio", audioRoutes);
 
 // Start server
 const PORT = process.env.PORT || 5000;
