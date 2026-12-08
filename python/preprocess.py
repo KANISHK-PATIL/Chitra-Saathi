@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import statistics
 import sys
@@ -46,6 +47,14 @@ def _confidence_threshold() -> float:
         value = float(os.environ.get("OCR_CONFIDENCE_THRESHOLD", "40"))
     except (TypeError, ValueError):
         return 40.0
+    return min(100.0, max(0.0, value))
+
+
+def _low_confidence_warning_threshold() -> float:
+    try:
+        value = float(os.environ.get("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70"))
+    except (TypeError, ValueError):
+        return 70.0
     return min(100.0, max(0.0, value))
 
 
@@ -118,14 +127,19 @@ def _records(data: dict, width: int, height: int) -> list[dict]:
         if not text:
             continue
         try:
-            confidence = float(data["conf"][index])
             left = int(data["left"][index])
             top = int(data["top"][index])
             box_width = int(data["width"][index])
             box_height = int(data["height"][index])
         except (KeyError, TypeError, ValueError, IndexError):
             continue
-        if confidence < 0 or box_width <= 0 or box_height <= 0:
+        try:
+            confidence = float(data["conf"][index])
+            if not math.isfinite(confidence) or not 0 <= confidence <= 100:
+                confidence = None
+        except (KeyError, TypeError, ValueError, IndexError):
+            confidence = None
+        if box_width <= 0 or box_height <= 0:
             continue
         x1 = max(0, min(left, width - 1))
         y1 = max(0, min(top, height - 1))
@@ -149,7 +163,12 @@ def _records(data: dict, width: int, height: int) -> list[dict]:
 
 
 def _make_phrase(words: list[dict]) -> dict:
-    confidence = min(word["confidence"] for word in words)
+    confidences = [word["confidence"] for word in words]
+    confidence = (
+        min(confidences)
+        if all(value is not None for value in confidences)
+        else None
+    )
     left = min(word["x1"] for word in words)
     top = min(word["y1"] for word in words)
     right = max(word["x2"] for word in words)
@@ -245,10 +264,12 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
     original_records = _records(original_data, width, height)
     processed_records = _records(processed_data, width, height)
     original_score = sum(
-        record["confidence"] >= threshold for record in original_records
+        record["confidence"] is not None and record["confidence"] >= threshold
+        for record in original_records
     )
     processed_score = sum(
-        record["confidence"] >= threshold for record in processed_records
+        record["confidence"] is not None and record["confidence"] >= threshold
+        for record in processed_records
     )
     chosen_records = (
         processed_records if processed_score > original_score else original_records
@@ -264,15 +285,35 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
             "No readable text was detected. Review the image or try a clearer, upright copy.",
         )
     else:
-        low_confidence_ids = [
-            label["id"]
+        warning_threshold = _low_confidence_warning_threshold()
+        low_confidence_labels = [
+            label
             for label in labels
-            if label["ocr_confidence"] < threshold
+            if label["ocr_confidence"] is not None
+            and label["ocr_confidence"] < warning_threshold
         ]
-        if low_confidence_ids:
+        if low_confidence_labels:
             result_warnings.append(
-                "Some recognized text may be unclear and needs review: "
-                + ", ".join(low_confidence_ids)
+                "OCR labels below the "
+                f"{warning_threshold:g}% confidence warning threshold may be incorrect "
+                "and need review: "
+                + ", ".join(
+                    f'"{label["text"]}" ({label["id"]}, '
+                    f'{label["ocr_confidence"]:g}%)'
+                    for label in low_confidence_labels
+                )
+                + "."
+            )
+        unavailable_confidence_labels = [
+            label for label in labels if label["ocr_confidence"] is None
+        ]
+        if unavailable_confidence_labels:
+            result_warnings.append(
+                "OCR confidence is unavailable for these labels; review them manually: "
+                + ", ".join(
+                    f'"{label["text"]}" ({label["id"]})'
+                    for label in unavailable_confidence_labels
+                )
                 + "."
             )
 
