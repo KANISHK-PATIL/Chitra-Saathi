@@ -57,6 +57,82 @@ Both endpoints use the schema above. The older `diagram_type` and
 intentional alignment with the agreed schema, and incompatible export requests
 receive a `400 invalid_diagram` response.
 
+## In-memory graph exploration
+
+The graph endpoints accept an existing schema 1.0 analysis in each request.
+They validate the analysis and all references, then build a temporary
+component-ID map and directed adjacency lists from each connection's `from`
+and `to` fields. Nothing is persisted. Components are looked up by ID only;
+names are display text and are not assumed unique.
+
+Look up a component:
+
+```sh
+jq -n --slurpfile analysis analysis.json \
+  '{analysis: $analysis[0], component_id: "left_ventricle"}' |
+  curl -H "Content-Type: application/json" --data-binary @- \
+    http://localhost:3001/graph/component
+```
+
+The response contains the component's ID, name, description, position, review
+status and any review warning.
+
+Get its incoming and outgoing stored connections:
+
+```sh
+jq -n --slurpfile analysis analysis.json \
+  '{analysis: $analysis[0], component_id: "left_ventricle"}' |
+  curl -H "Content-Type: application/json" --data-binary @- \
+    http://localhost:3001/graph/connections
+```
+
+The response has separate `incoming` and `outgoing` arrays. Each entry
+preserves the connection ID, endpoint IDs and names, relationship description,
+and review status. An isolated component returns empty arrays and a clear
+message.
+
+Trace the shortest directed path by number of stored connections:
+
+```sh
+jq -n --slurpfile analysis analysis.json \
+  '{analysis: $analysis[0], start_component_id: "left_ventricle", end_component_id: "aorta"}' |
+  curl -H "Content-Type: application/json" --data-binary @- \
+    http://localhost:3001/graph/trace
+```
+
+A successful response contains an ordered `components` list and `steps` with
+the original relationship descriptions, stored direction, and review warnings.
+For example:
+
+```json
+{
+  "found": true,
+  "message": "Found a path with 1 directed stored connection(s).",
+  "steps": [
+    {
+      "id": "connection_1",
+      "stored_direction": "outgoing",
+      "from": {"id": "left_ventricle", "name": "Left Ventricle"},
+      "to": {"id": "aorta", "name": "Aorta"},
+      "relationship": "Blood flows from the left ventricle into the aorta.",
+      "direction": "left_ventricle_to_aorta",
+      "needs_review": true,
+      "review_warning": "This stored relationship is marked as needing review and is not verified.",
+      "text": "From Left Ventricle (left_ventricle) to Aorta (aorta): Blood flows from the left ventricle into the aorta."
+    }
+  ]
+}
+```
+
+The API reports a path according only to the supplied `from`/`to` references;
+it does not interpret a connection as blood flow, process flow, or verified
+causality. AI-generated connections remain unverified and carry review
+warnings. If no directed path is present in the supplied data, the response
+message is exactly `No path was found in the available diagram data.` This
+does not establish that no path exists in the real diagram. Invalid analyses
+or references return a JSON error; unknown component IDs return
+`404 component_not_found`.
+
 ## Optional vision analysis
 
 Vision analysis is disabled unless a server-side Gemini key is configured.
