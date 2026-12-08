@@ -160,6 +160,80 @@ def test_ocr_labels_are_sorted_and_not_misrepresented_as_components(monkeypatch)
     assert result.connections == []
 
 
+def test_adaptive_sparse_text_pass_is_selected_without_dropping_low_confidence(
+    monkeypatch,
+):
+    calls = []
+    monkeypatch.setenv("OCR_TIMEOUT_SECONDS", "15")
+    monkeypatch.setenv("WORKER_TIMEOUT_MS", "12000")
+
+    def fake_ocr(_data, _language, timeout, *, page_segmentation_mode=6):
+        calls.append((page_segmentation_mode, timeout))
+        if page_segmentation_mode == 11:
+            return {
+                "text": ["Clear", "Faint"],
+                "conf": ["92", "28"],
+                "left": [16, 28],
+                "top": [12, 64],
+                "width": [56, 48],
+                "height": [20, 22],
+                "page_num": [1, 1],
+                "block_num": [1, 1],
+                "par_num": [1, 1],
+                "line_num": [1, 2],
+            }
+        return empty_ocr()
+
+    monkeypatch.setattr(preprocess, "_ocr", fake_ocr)
+
+    result = preprocess.analyze_bytes(png_bytes())
+
+    assert [mode for mode, _timeout in calls] == [6, 6, 11]
+    assert all(timeout <= 3 for _mode, timeout in calls)
+    assert [label.text for label in result.labels] == ["Clear", "Faint"]
+    assert [label.ocr_confidence for label in result.labels] == [92, 28]
+    assert result.labels[1].bounding_box.x == 14
+    assert result.labels[1].bounding_box.y == 32
+    assert result.labels[1].bounding_box.width == 24
+    assert result.labels[1].bounding_box.height == 11
+    assert any('"Faint" (label_2, 28%)' in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("exception_type", "message", "warning_text"),
+    [
+        (RuntimeError, "Tesseract timeout", "adaptive OCR pass timed out"),
+        (OSError, "Tesseract failed", "adaptive OCR pass failed"),
+    ],
+)
+def test_adaptive_ocr_failure_preserves_earlier_results_and_warns(
+    monkeypatch, exception_type, message, warning_text
+):
+    def fake_ocr(_data, _language, _timeout, *, page_segmentation_mode=6):
+        if page_segmentation_mode == 11:
+            raise exception_type(message)
+        return {
+            "text": ["Earlier"],
+            "conf": ["88"],
+            "left": [8],
+            "top": [6],
+            "width": [28],
+            "height": [10],
+            "page_num": [1],
+            "block_num": [1],
+            "par_num": [1],
+            "line_num": [1],
+        }
+
+    monkeypatch.setattr(preprocess, "_ocr", fake_ocr)
+
+    result = preprocess.analyze_bytes(png_bytes())
+
+    assert [label.text for label in result.labels] == ["Earlier"]
+    assert any(warning_text in warning for warning in result.warnings)
+    assert any("results from earlier OCR passes were retained" in warning for warning in result.warnings)
+
+
 def test_ocr_warning_threshold_keeps_labels_and_only_warns_below_70(monkeypatch):
     monkeypatch.setenv("OCR_CONFIDENCE_THRESHOLD", "40")
     monkeypatch.setenv("OCR_LOW_CONFIDENCE_WARNING_THRESHOLD", "70")
@@ -287,6 +361,20 @@ def test_export_includes_unlabelled_ai_analysis_and_its_warnings():
     assert "Blood flows from the left ventricle into the aorta." in exported
     assert "No readable text was detected." in exported
     assert "AI-generated descriptions and approximate positions are estimates and need review." in exported
+
+
+def test_export_preserves_warning_when_unverified_connections_are_omitted():
+    response = valid_analysis()
+    response["connections"] = []
+    warning = "AI-generated connections were omitted because they are unverified."
+    response["warnings"].append(warning)
+
+    exported = format_export(response)
+
+    assert "No relationship descriptions are available in this analysis." in exported
+    assert "No relationships were identified." not in exported
+    assert warning in exported
+    assert "Blood flows from the left ventricle into the aorta." not in exported
 
 
 def test_worker_export_rejects_incompatible_legacy_shape():
