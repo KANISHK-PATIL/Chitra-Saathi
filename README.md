@@ -59,35 +59,44 @@ receive a `400 invalid_diagram` response.
 
 ## Optional vision analysis
 
-Vision analysis is disabled unless a server-side Gemini key is configured.
-Without a key, the service remains OCR-only and makes no provider request.
+Vision analysis is optional. Select exactly one provider with
+`VISION_PROVIDER`; the default remains Gemini. For Groq:
 
 ```sh
-export VISION_PROVIDER=gemini
-export VISION_API_KEY="your-key"
-# Optional:
-export VISION_MODEL=gemini-3.6-flash
+export VISION_PROVIDER=groq
+export GROQ_API_KEY="your-groq-key"
+# Optional; defaults to qwen/qwen3.8-27b:
+export GROQ_MODEL=qwen/qwen3.8-27b
 export VISION_TIMEOUT_MS=20000
 ```
 
-`GEMINI_API_KEY` and `GEMINI_MODEL` are accepted as legacy aliases for the API
-key and model; `AI_TIMEOUT_MS` remains an alias for `VISION_TIMEOUT_MS`. The
-default model is `gemini-3.6-flash`; `VISION_MODEL` takes precedence over
-`GEMINI_MODEL`. Never put provider keys in frontend code or commit them to the
-repository. Gemini requests may incur usage charges; check the current provider
-pricing before enabling it. Uploaded images and OCR labels are sent to Gemini
-whenever a server-side key is configured, including when OCR finds no labels.
-Automated tests mock provider responses and make no network or paid API calls.
-If the provider fails, returns malformed data, or references unknown
-labels/components, the service returns validated OCR-only data with a warning.
+For Gemini, set `VISION_PROVIDER=gemini` and provide `VISION_API_KEY` (or the
+legacy `GEMINI_API_KEY`); the default model is `gemini-3.6-flash`. Override it
+with `VISION_MODEL` (or legacy `GEMINI_MODEL`). `AI_TIMEOUT_MS` remains an alias
+for `VISION_TIMEOUT_MS`.
 
-The existing integration uses `@google/generative-ai` 0.24.1 and its
-`generateContent` request shape (`inlineData` image parts and JSON response
-mode). The SDK is a legacy library; Google recommends its newer `@google/genai`
-SDK. No SDK migration is included here because it would be a broader integration
-change. Gemini 3 guidance recommends leaving temperature at the model default,
-so the request no longer sends the previous explicit low-temperature setting.
-The new model and request have not been tested against a live provider.
+When Groq is selected, only `GROQ_API_KEY` is used for authentication; Gemini
+keys are ignored and there is no automatic provider switch. Groq requests use
+the image-capable chat completions format with JSON mode. Images and OCR label
+context are sent to the selected provider whenever its key is configured,
+including images with no OCR labels. Provider keys and request contents are not
+logged.
+
+Never put provider keys in frontend code or commit them to the repository.
+Groq's free-plan availability, model access, rate limits, and quotas can change;
+check the provider's current terms before relying on free usage. Provider usage
+may incur charges. On missing keys, timeouts, rate limits, invalid JSON, or
+failed validation, the service makes no automatic retry and returns the
+validated OCR-only analysis with a warning. Automated tests mock provider
+responses and make no network or paid API calls.
+
+The Gemini integration reuses `@google/generative-ai` 0.24.1 and its
+`generateContent` request shape. This is a legacy SDK; Google recommends
+migrating to `@google/genai`, which is outside this provider addition. Gemini 3
+requests leave temperature at its default. A live Groq test on a heart diagram
+completed, but its connections contained factual errors. Gemini has not had a
+successful live analysis. Provider output remains unverified; schema validation
+checks structure and references, not factual accuracy.
 
 ## Limits and known limitations
 
@@ -106,7 +115,15 @@ components or relationships. AI-generated component positions and
 relationships are estimates and are marked for review; AI confidence is `null`
 because the provider does not supply a meaningful calibrated score. OCR quality
 depends on image quality and installed Tesseract language data. Do not treat
-generated descriptions or relationships as verified facts.
+generated descriptions or relationships as verified facts. AI-proposed
+connections are checked for valid references, then omitted from successful
+vision responses because they are unverified; the response includes a warning
+explaining this. Consequently, graph path tracing cannot generate paths from
+these responses unless independently verified connections are provided.
+Adaptive OCR preprocessing improved recognition only partially in a local
+heart-diagram test; it still misses or misreads labels and can produce
+false-positive text. Treat OCR output as unverified, even when its confidence
+is high.
 
 Run the offline test suites with:
 
