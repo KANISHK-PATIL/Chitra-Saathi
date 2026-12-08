@@ -124,7 +124,7 @@ function Home({ theme, toggleTheme }) {
     {
         number: '01',
         title: 'Intelligent OCR',
-        description: 'Text that belongs to the diagram — not the page noise.',
+        description: 'Text that belongs to the diagram - not the page noise.',
         tag: 'TEXT RECOGNITION',
         visual: 'ocr',
     },
@@ -138,7 +138,7 @@ function Home({ theme, toggleTheme }) {
     {
         number: '03',
         title: 'Natural Voice Guide',
-        description: 'Ask follow-up questions in your own words.',
+        description: 'Ask follow up questions in your own words.',
         tag: 'VOICE ASSISTANCE',
         visual: 'voice',
     },
@@ -386,8 +386,9 @@ function Home({ theme, toggleTheme }) {
             </div>
 
             <div className="footer-bottom">
-            <p>© 2025 Chitra Saathi</p>
+            <p>Chitra Saathi 2026</p>
             <p>Designed for every learner.</p>
+            <p>Made by Kanishk, Riya and Khudaija</p>
             </div>
 
         </div>
