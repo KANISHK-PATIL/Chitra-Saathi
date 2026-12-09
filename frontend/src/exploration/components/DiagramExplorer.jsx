@@ -3,11 +3,33 @@ import { useEffect, useState } from "react";
 import useDiagramNavigation from "../hooks/useDiagramNavigation";
 import AudioPlayer from "../../audio/components/AudioPlayer";
 
+// Supported explanation languages
 const LANGUAGES = [
-  { value: "english", label: "English", code: "en-IN" },
-  { value: "hindi", label: "हिंदी", code: "hi-IN" },
-  { value: "marathi", label: "मराठी", code: "mr-IN" },
+  {
+    value: "english",
+    label: "English",
+    code: "en-IN",
+  },
+  {
+    value: "hindi",
+    label: "हिंदी",
+    code: "hi-IN",
+  },
+  {
+    value: "marathi",
+    label: "मराठी",
+    code: "mr-IN",
+  },
 ];
+
+// Backend URL
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || ""
+).replace(/\/$/, "");
+
+const TRANSLATION_URL = API_BASE_URL
+  ? `${API_BASE_URL}/api/translation`
+  : "/api/translation";
 
 export default function DiagramExplorer({ diagram }) {
   const components = diagram?.components || [];
@@ -23,12 +45,16 @@ export default function DiagramExplorer({ diagram }) {
     goToRelatedComponent,
   } = useDiagramNavigation(components);
 
+  // Language selection
   const [language, setLanguage] = useState("english");
+
+  // Translation state
   const [translatedText, setTranslatedText] = useState("");
   const [loading, setLoading] = useState(false);
   const [translationError, setTranslationError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
 
+  // Original English explanation
   const originalText =
     currentComponent?.detailedDescription ||
     currentComponent?.description ||
@@ -38,16 +64,16 @@ export default function DiagramExplorer({ diagram }) {
     (item) => item.value === language
   );
 
-  // Translate whenever the component or selected language changes.
+  // Translation logic
   useEffect(() => {
-    if (!originalText) {
+    if (!originalText.trim()) {
       setTranslatedText("");
       setTranslationError("");
       setLoading(false);
       return;
     }
 
-    // English is already the original explanation.
+    // English does not need translation
     if (language === "english") {
       setTranslatedText(originalText);
       setTranslationError("");
@@ -63,18 +89,22 @@ export default function DiagramExplorer({ diagram }) {
       setTranslatedText("");
 
       try {
-        const response = await fetch("/api/translation", {
+        const response = await fetch(TRANSLATION_URL, {
           method: "POST",
+
           headers: {
             "Content-Type": "application/json",
           },
+
           body: JSON.stringify({
             text: originalText,
             targetLanguage: language,
           }),
+
           signal: controller.signal,
         });
 
+        // Parse backend response
         const result = await response.json();
 
         if (!response.ok || !result.success) {
@@ -83,18 +113,30 @@ export default function DiagramExplorer({ diagram }) {
           );
         }
 
-        if (!result.translatedText) {
-          throw new Error("No translated text received.");
+        if (
+          typeof result.translatedText !== "string" ||
+          !result.translatedText.trim()
+        ) {
+          throw new Error(
+            "No translated text received from Sarvam."
+          );
         }
 
         setTranslatedText(result.translatedText);
+        setTranslationError("");
+
       } catch (error) {
-        if (error.name !== "AbortError") {
-          console.error("Translation error:", error);
-          setTranslationError(
-            error.message || "Unable to translate explanation."
-          );
+        if (error.name === "AbortError") {
+          return;
         }
+
+        console.error("Translation error:", error);
+
+        setTranslationError(
+          error.message ||
+          "Unable to translate explanation. Please try again."
+        );
+
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -104,120 +146,208 @@ export default function DiagramExplorer({ diagram }) {
 
     translateExplanation();
 
+    // Cancel old request when language or component changes
     return () => {
       controller.abort();
     };
+
   }, [originalText, language, retryCount]);
 
+  // Retry translation
+  const handleRetryTranslation = () => {
+    setRetryCount((count) => count + 1);
+  };
+
+  // Language selection
+  const handleLanguageChange = (event) => {
+    setLanguage(event.target.value);
+  };
+
+  // No diagram components
   if (!components.length || !currentComponent) {
-    return <p>No diagram components available.</p>;
+    return (
+      <main>
+        <p>No diagram components available.</p>
+      </main>
+    );
   }
 
   return (
     <main aria-label="Interactive diagram explorer">
-      <h2>{diagram.title}</h2>
 
-      <p>
-        Component {currentIndex + 1} of {components.length}
-      </p>
+      {/* Diagram title */}
+      <h2>
+        {diagram?.title || "Explore Diagram"}
+      </h2>
 
-      <progress value={progress} max="100">
-        {progress}%
-      </progress>
+      {/* Navigation progress */}
+      <div className="exploration-progress">
 
-      <h3>Explore components</h3>
+        <p>
+          Component {currentIndex + 1} of {components.length}
+        </p>
 
-      <div>
-        {components.map((component, index) => (
-          <button
-            key={component.id}
-            onClick={() => selectComponent(component.id)}
-            aria-current={
-              currentIndex === index ? "step" : undefined
-            }
-          >
-            {index + 1}. {component.name}
-          </button>
-        ))}
+        <progress
+          value={progress}
+          max="100"
+        >
+          {progress}%
+        </progress>
+
       </div>
 
-      <section aria-live="polite">
-        <h2>{currentComponent.name}</h2>
+      {/* Component navigation */}
+      <section className="component-navigation">
 
-        <label htmlFor="explanation-language">
-          Select explanation language:
-        </label>
+        <h3>Explore components</h3>
 
-        <select
-          id="explanation-language"
-          value={language}
-          onChange={(event) => setLanguage(event.target.value)}
-        >
-          {LANGUAGES.map((item) => (
-            <option key={item.value} value={item.value}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-
-        <h3>
-          Explanation ({selectedLanguage?.label})
-        </h3>
-
-        {loading && (
-          <p role="status">
-            Translating explanation...
-          </p>
-        )}
-
-        {translationError && (
-          <div role="alert">
-            <p>{translationError}</p>
-
+        <div>
+          {components.map((component, index) => (
             <button
-              onClick={() => setRetryCount((count) => count + 1)}
+              key={component.id}
+              onClick={() => selectComponent(component.id)}
+              aria-current={
+                currentIndex === index ? "step" : undefined
+              }
             >
-              Retry translation
+              {index + 1}. {component.name}
             </button>
-          </div>
-        )}
+          ))}
+        </div>
 
-        {!loading && !translationError && translatedText && (
-          <p>{translatedText}</p>
-        )}
+      </section>
 
-        {!loading &&
-          !translationError &&
-          !translatedText &&
-          !originalText && (
-            <p>No explanation available.</p>
+      {/* Current component */}
+      <section
+        className="component-explanation"
+        aria-live="polite"
+      >
+
+        <h2>
+          {currentComponent.name}
+        </h2>
+
+        {/* Language selector */}
+        <div className="language-selector">
+
+          <label htmlFor="explanation-language">
+            Select explanation language:
+          </label>
+
+          <select
+            id="explanation-language"
+            value={language}
+            onChange={handleLanguageChange}
+          >
+            {LANGUAGES.map((item) => (
+              <option
+                key={item.value}
+                value={item.value}
+              >
+                {item.label}
+              </option>
+            ))}
+          </select>
+
+        </div>
+
+        {/* Explanation */}
+        <div className="explanation-content">
+
+          <h3>
+            Explanation ({selectedLanguage?.label})
+          </h3>
+
+          {/* Loading state */}
+          {loading && (
+            <p role="status">
+              Translating explanation using Sarvam AI...
+            </p>
           )}
 
+          {/* Translation error */}
+          {translationError && (
+            <div
+              className="translation-error"
+              role="alert"
+            >
+
+              <p>
+                {translationError}
+              </p>
+
+              <button
+                onClick={handleRetryTranslation}
+                disabled={loading}
+              >
+                Retry translation
+              </button>
+
+            </div>
+          )}
+
+          {/* Translated explanation */}
+          {!loading &&
+            !translationError &&
+            translatedText && (
+              <p>
+                {translatedText}
+              </p>
+            )}
+
+          {/* Empty explanation */}
+          {!originalText && (
+            <p>
+              No explanation available for this component.
+            </p>
+          )}
+
+        </div>
+
+        {/* Audio player */}
         <AudioPlayer
           key={`${currentComponent.id}-${language}`}
           text={translatedText}
           language={selectedLanguage?.code || "en-IN"}
         />
+
       </section>
 
-      <section>
-        <h3>Related components</h3>
+      {/* Related components */}
+      <section className="related-components">
 
-        {relatedComponents.length ? (
-          relatedComponents.map((component) => (
-            <button
-              key={component.id}
-              onClick={() => goToRelatedComponent(component.id)}
-            >
-              {component.name}
-            </button>
-          ))
+        <h3>
+          Related components
+        </h3>
+
+        {relatedComponents.length > 0 ? (
+
+          <div>
+            {relatedComponents.map((component) => (
+              <button
+                key={component.id}
+                onClick={() =>
+                  goToRelatedComponent(component.id)
+                }
+              >
+                {component.name}
+              </button>
+            ))}
+          </div>
+
         ) : (
-          <p>No related components available.</p>
+
+          <p>
+            No related components available.
+          </p>
+
         )}
+
       </section>
 
-      <div>
+      {/* Previous / Next navigation */}
+      <div className="component-controls">
+
         <button
           onClick={previousComponent}
           disabled={currentIndex === 0}
@@ -231,7 +361,9 @@ export default function DiagramExplorer({ diagram }) {
         >
           Next
         </button>
+
       </div>
+
     </main>
   );
 }
