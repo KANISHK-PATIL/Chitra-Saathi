@@ -1,73 +1,86 @@
 
-import useSpeechSynthesis from "../hooks/useSpeechSynthesis";
-import VoiceSelector from "./VoiceSelector";
+import { useState, useEffect } from "react";
+import useHybridSpeech from "../hooks/useHybridSpeech";
 
 export default function AudioPlayer({ text }) {
-  const {
-    supported,
-    status,
-    voices,
-    selectedVoice,
-    setSelectedVoice,
-    rate,
-    setRate,
-    error,
-    speak,
-    pause,
-    resume,
-    stop
-  } = useSpeechSynthesis();
+  const audio = useHybridSpeech();
 
-  if (!supported) {
-    return <p>Your browser does not support audio explanations.</p>;
-  }
+  const [language, setLanguage] = useState("en-IN");
+  const [rate, setRate] = useState(1);
+
+  // Stop old audio when explanation or language changes
+  useEffect(() => {
+    audio.stop();
+  }, [text, language]);
+
+  const handlePlay = () => {
+    audio.speak({
+      text,
+      language,
+      pace: rate
+    });
+  };
 
   return (
     <section aria-label="Audio explanation">
-
       <h3>Listen to explanation</h3>
 
+      <label htmlFor="audio-language">
+        Select language:
+      </label>
+
+      <select
+        id="audio-language"
+        value={language}
+        onChange={(e) => setLanguage(e.target.value)}
+      >
+        <option value="en-IN">English</option>
+        <option value="hi-IN">Hindi</option>
+        <option value="mr-IN">Marathi</option>
+      </select>
+
       <p aria-live="polite">
-        {status === "speaking" && "Speaking..."}
-        {status === "paused" && "Paused"}
-        {status === "completed" && "Explanation completed"}
-        {status === "idle" && "Ready to play"}
-        {status === "error" && error}
+        {audio.status === "loading" && "Generating audio..."}
+        {audio.status === "speaking" && "Speaking..."}
+        {audio.status === "paused" && "Paused"}
+        {audio.status === "completed" && "Explanation completed"}
+        {audio.status === "idle" && "Ready to play"}
+        {audio.status === "error" && audio.error}
       </p>
 
       <div>
-        <button onClick={() => speak(text)}>
+        <button
+          onClick={handlePlay}
+          disabled={!text || audio.status === "loading"}
+        >
           Play
         </button>
 
         <button
-          onClick={pause}
-          disabled={status !== "speaking"}
+          onClick={audio.pause}
+          disabled={audio.status !== "speaking"}
         >
           Pause
         </button>
 
         <button
-          onClick={resume}
-          disabled={status !== "paused"}
+          onClick={audio.resume}
+          disabled={audio.status !== "paused"}
         >
           Resume
         </button>
 
-        <button onClick={() => speak(text)}>
+        <button
+          onClick={audio.replay}
+          disabled={!text}
+        >
           Replay
         </button>
 
-        <button onClick={stop}>
+        <button onClick={audio.stop}>
           Stop
         </button>
       </div>
-
-      <VoiceSelector
-        voices={voices}
-        selectedVoice={selectedVoice}
-        onVoiceChange={setSelectedVoice}
-      />
 
       <label htmlFor="speech-rate">
         Speech speed: {rate.toFixed(1)}x
@@ -80,9 +93,18 @@ export default function AudioPlayer({ text }) {
         max="1.5"
         step="0.1"
         value={rate}
-        onChange={e => setRate(Number(e.target.value))}
+        onChange={(e) => setRate(Number(e.target.value))}
       />
 
+      <p>
+        Active engine: {audio.engine || "None"}
+      </p>
+
+      {audio.error && (
+        <p role="alert" style={{ color: "red" }}>
+          {audio.error}
+        </p>
+      )}
     </section>
   );
 }

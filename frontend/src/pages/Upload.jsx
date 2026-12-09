@@ -1,12 +1,12 @@
-
 import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import Navbar from '../components/Navbar';
 import './Upload.css';
 
 function Upload({ theme, toggleTheme }) {
   const fileInputRef = useRef(null);
+  const navigate = useNavigate();
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [preview, setPreview] = useState('');
@@ -20,8 +20,10 @@ function Upload({ theme, toggleTheme }) {
 
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file.');
+    const allowedTypes = ['image/jpeg', 'image/png'];
+
+    if (!allowedTypes.includes(file.type)) {
+      setError('Please select a JPG or PNG image.');
       return;
     }
 
@@ -30,9 +32,7 @@ function Upload({ theme, toggleTheme }) {
       return;
     }
 
-    if (preview) {
-      URL.revokeObjectURL(preview);
-    }
+    if (preview) URL.revokeObjectURL(preview);
 
     setSelectedFile(file);
     setPreview(URL.createObjectURL(file));
@@ -46,15 +46,11 @@ function Upload({ theme, toggleTheme }) {
   const handleDrop = (event) => {
     event.preventDefault();
     setIsDragging(false);
-
-    const file = event.dataTransfer.files[0];
-    handleFile(file);
+    handleFile(event.dataTransfer.files[0]);
   };
 
   const handleRemove = () => {
-    if (preview) {
-      URL.revokeObjectURL(preview);
-    }
+    if (preview) URL.revokeObjectURL(preview);
 
     setSelectedFile(null);
     setPreview('');
@@ -69,17 +65,27 @@ function Upload({ theme, toggleTheme }) {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const handleContinue = () => {
+    if (!selectedFile) {
+      setError('Please select an image first.');
+      return;
+    }
+
+    navigate('/explore', {
+      state: {
+        imageFile: selectedFile,
+        imagePreview: preview,
+      },
+    });
+  };
+
   return (
     <div className="upload-page">
       <Navbar theme={theme} toggleTheme={toggleTheme} />
 
       <main className="upload-content">
-
-        {/* PAGE INTRO */}
         <section className="upload-header">
-          <p className="eyebrow">
-            YOUR LEARNING JOURNEY STARTS HERE
-          </p>
+          <p className="eyebrow">YOUR LEARNING JOURNEY STARTS HERE</p>
 
           <h1>
             Let's make this diagram
@@ -92,9 +98,7 @@ function Upload({ theme, toggleTheme }) {
           </p>
         </section>
 
-        {/* UPLOAD AREA */}
         <section className="upload-section">
-
           {!selectedFile ? (
             <div
               className={`upload-placeholder ${isDragging ? 'drag-active' : ''}`}
@@ -108,10 +112,7 @@ function Upload({ theme, toggleTheme }) {
               <div className="upload-icon">↑</div>
 
               <h2>Upload your diagram</h2>
-
-              <p>
-                Drag and drop your image here, or browse files
-              </p>
+              <p>Drag and drop your image here, or browse files</p>
 
               <button
                 type="button"
@@ -122,13 +123,13 @@ function Upload({ theme, toggleTheme }) {
               </button>
 
               <p className="upload-formats">
-                Supported: JPG, PNG, WEBP · Maximum size: 10 MB
+                Supported: JPG, PNG · Maximum size: 10 MB
               </p>
 
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                 hidden
                 onChange={handleFileChange}
               />
@@ -175,7 +176,7 @@ function Upload({ theme, toggleTheme }) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                 hidden
                 onChange={handleFileChange}
               />
@@ -192,21 +193,16 @@ function Upload({ theme, toggleTheme }) {
             <button
               type="button"
               className="continue-button"
-              onClick={() => {
-                setError('Your image is ready for the next step!');
-              }}
+              onClick={handleContinue}
             >
               Continue to Explore Diagram →
             </button>
           )}
-
         </section>
 
-        {/* BACK TO HOME */}
         <div className="upload-back">
           <Link to="/">← Back to Home</Link>
         </div>
-
       </main>
     </div>
   );
