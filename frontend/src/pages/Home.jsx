@@ -381,7 +381,7 @@ function Home({ theme, toggleTheme }) {
             <div className="footer-column">
             <h4>CONNECT</h4>
             <a href="#contact">Contact</a>
-            <a href="https://github.com">GitHub</a>
+            <a href="https://github.com/KANISHK-PATIL/Chitra-Saathi">GitHub</a>
             <a href="#accessibility">Accessibility statement</a>
             </div>
 
