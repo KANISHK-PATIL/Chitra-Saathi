@@ -1,33 +1,27 @@
 
-import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { useEffect, useState } from "react";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 
-import Home from './pages/Home';
-import Upload from './pages/Upload';
-import Explore from './pages/Explore';
+import Home from "./pages/Home";
+import Upload from "./pages/Upload";
+import Explore from "./pages/Explore";
 
-// For sample testing
+import VoiceAssistant from "./audio/hooks/VoiceAssistant";
 
-// import HybridAudioTest from "./audio/HybridAudioTest";
-
-// function App() {
-//   return <HybridAudioTest />;
-// }
-
-import './styles/themes.css';
+import "./styles/themes.css";
 
 function App() {
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem('chitra-theme') || 'light';
+    return localStorage.getItem("chitra-theme") || "light";
   });
 
   useEffect(() => {
-    localStorage.setItem('chitra-theme', theme);
+    localStorage.setItem("chitra-theme", theme);
   }, [theme]);
 
   const toggleTheme = () => {
     setTheme((currentTheme) =>
-      currentTheme === 'light' ? 'dark' : 'light'
+      currentTheme === "light" ? "dark" : "light"
     );
   };
 
@@ -63,8 +57,10 @@ function App() {
                 toggleTheme={toggleTheme}
               />
             }
-        />
+          />
         </Routes>
+
+        <VoiceAssistant />
       </div>
     </BrowserRouter>
   );
