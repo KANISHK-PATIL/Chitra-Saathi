@@ -37,33 +37,58 @@ export default function Explore({ theme, toggleTheme }) {
         const formData = new FormData();
         formData.append('image', imageFile, imageFile.name);
 
-        const response = await fetch('/analyze', {
+        // Use Render backend in production.
+        // Use Vite proxy during local development.
+        const API_URL = import.meta.env.VITE_API_URL;
+
+        const API_ENDPOINT = API_URL
+          ? `${API_URL.replace(/\/$/, '')}/analyze`
+          : '/analyze';
+
+        const response = await fetch(API_ENDPOINT, {
           method: 'POST',
           body: formData,
           signal: controller.signal,
         });
 
-        const result = await response.json();
+        // Read response as text first to handle HTML errors safely.
+        const responseText = await response.text();
+
+        let result;
+
+        try {
+          result = JSON.parse(responseText);
+        } catch {
+          throw new Error(
+            `Backend returned an invalid response (${response.status}). Check your API URL and backend deployment.`
+          );
+        }
 
         if (!response.ok) {
           throw new Error(
             result.error ||
             result.message ||
-            'Diagram analysis failed.'
+            `Diagram analysis failed (${response.status}).`
           );
         }
 
         if (!Array.isArray(result.components)) {
-          throw new Error('Invalid analysis response from backend.');
+          throw new Error(
+            'Invalid analysis response from backend.'
+          );
         }
 
         if (active) {
           setAnalysis(result);
         }
+
       } catch (err) {
         if (err.name !== 'AbortError' && active) {
           console.error('Diagram analysis error:', err);
-          setError(err.message || 'Unable to analyze this image.');
+
+          setError(
+            err.message || 'Unable to analyze this image.'
+          );
         }
       } finally {
         if (active) {
@@ -78,6 +103,7 @@ export default function Explore({ theme, toggleTheme }) {
       active = false;
       controller.abort();
     };
+
   }, [imageFile]);
 
   const explorerDiagram = analysis
@@ -87,6 +113,7 @@ export default function Explore({ theme, toggleTheme }) {
         components: analysis.components.map((component) => ({
           id: component.id,
           name: component.name,
+
           description:
             component.description || 'No description available.',
 
@@ -107,13 +134,19 @@ export default function Explore({ theme, toggleTheme }) {
 
   return (
     <div className="explore-page">
-      <Navbar theme={theme} toggleTheme={toggleTheme} />
+
+      <Navbar
+        theme={theme}
+        toggleTheme={toggleTheme}
+      />
 
       <main style={{ padding: '30px' }}>
+
         <h1>Explore Your Diagram</h1>
 
         {imagePreview && (
           <div style={{ marginBottom: '24px' }}>
+
             <h3>Uploaded Image</h3>
 
             <img
@@ -125,6 +158,7 @@ export default function Explore({ theme, toggleTheme }) {
                 borderRadius: '12px',
               }}
             />
+
           </div>
         )}
 
@@ -136,27 +170,38 @@ export default function Explore({ theme, toggleTheme }) {
 
         {error && (
           <div role="alert">
+
             <p>{error}</p>
-            <Link to="/upload">Upload again</Link>
+
+            <Link to="/upload">
+              Upload again
+            </Link>
+
           </div>
         )}
 
         {analysis && (
           <>
+
             <section>
+
               <h2>
                 {analysis.diagram?.title || 'Diagram Analysis'}
               </h2>
 
-              <p>{analysis.diagram?.overview}</p>
+              <p>
+                {analysis.diagram?.overview}
+              </p>
 
               <p>
                 {analysis.components.length} components identified
               </p>
+
             </section>
 
             {analysis.warnings?.length > 0 && (
               <details>
+
                 <summary>Analysis warnings</summary>
 
                 <ul>
@@ -164,17 +209,23 @@ export default function Explore({ theme, toggleTheme }) {
                     <li key={index}>{warning}</li>
                   ))}
                 </ul>
+
               </details>
             )}
 
             <DiagramExplorer diagram={explorerDiagram} />
+
           </>
         )}
 
         <p style={{ marginTop: '24px' }}>
-          <Link to="/upload">Upload another diagram</Link>
+          <Link to="/upload">
+            Upload another diagram
+          </Link>
         </p>
+
       </main>
+
     </div>
   );
 }
