@@ -10,6 +10,7 @@ const multer = require("multer");
 const { ChatError, answerDiagramQuestion } = require("./chat");
 const { analyzeWithVision } = require("./vision");
 const audioRoutes = require("./routes/audio.routes");
+const translationRoutes = require("./routes/translationRoutes");
 
 const app = express();
 const repositoryRoot = path.resolve(__dirname, "..");
@@ -85,6 +86,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api/audio", audioRoutes);
+app.use("/api/translation", translationRoutes);
 
 function runWorker(action, payload) {
   return new Promise((resolve, reject) => {
