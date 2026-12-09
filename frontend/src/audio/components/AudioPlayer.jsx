@@ -2,42 +2,44 @@
 import { useState, useEffect } from "react";
 import useHybridSpeech from "../hooks/useHybridSpeech";
 
-export default function AudioPlayer({ text }) {
+export default function AudioPlayer({
+  text,
+  language = "en-IN",
+}) {
   const audio = useHybridSpeech();
-
-  const [language, setLanguage] = useState("en-IN");
   const [rate, setRate] = useState(1);
 
-  // Stop old audio when explanation or language changes
+  // Stop previous audio when text or language changes.
   useEffect(() => {
     audio.stop();
+
+    return () => {
+      audio.stop();
+    };
   }, [text, language]);
 
   const handlePlay = () => {
+    if (!text) return;
+
     audio.speak({
       text,
       language,
-      pace: rate
+      pace: rate,
     });
+  };
+
+  const languageNames = {
+    "en-IN": "English",
+    "hi-IN": "Hindi",
+    "mr-IN": "Marathi",
   };
 
   return (
     <section aria-label="Audio explanation">
-      <h3>Listen to explanation</h3>
-
-      <label htmlFor="audio-language">
-        Select language:
-      </label>
-
-      <select
-        id="audio-language"
-        value={language}
-        onChange={(e) => setLanguage(e.target.value)}
-      >
-        <option value="en-IN">English</option>
-        <option value="hi-IN">Hindi</option>
-        <option value="mr-IN">Marathi</option>
-      </select>
+      <h3>
+        Listen to explanation (
+        {languageNames[language] || language})
+      </h3>
 
       <p aria-live="polite">
         {audio.status === "loading" && "Generating audio..."}
@@ -93,7 +95,9 @@ export default function AudioPlayer({ text }) {
         max="1.5"
         step="0.1"
         value={rate}
-        onChange={(e) => setRate(Number(e.target.value))}
+        onChange={(event) =>
+          setRate(Number(event.target.value))
+        }
       />
 
       <p>

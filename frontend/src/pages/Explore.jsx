@@ -1,3 +1,4 @@
+
 import './Explore.css';
 
 import { useEffect, useState } from 'react';
@@ -19,8 +20,13 @@ export default function Explore({ theme, toggleTheme }) {
   useEffect(() => {
     if (!imageFile) {
       setError('No image received. Please upload a diagram first.');
+      setAnalysis(null);
+      setLoading(false);
       return;
     }
+
+    const controller = new AbortController();
+    let active = true;
 
     const analyzeImage = async () => {
       setLoading(true);
@@ -29,20 +35,21 @@ export default function Explore({ theme, toggleTheme }) {
 
       try {
         const formData = new FormData();
-
-        // Important: field name must be "image"
         formData.append('image', imageFile, imageFile.name);
 
         const response = await fetch('/analyze', {
           method: 'POST',
           body: formData,
+          signal: controller.signal,
         });
 
         const result = await response.json();
 
         if (!response.ok) {
           throw new Error(
-            result.error || result.message || 'Diagram analysis failed.'
+            result.error ||
+            result.message ||
+            'Diagram analysis failed.'
           );
         }
 
@@ -50,15 +57,27 @@ export default function Explore({ theme, toggleTheme }) {
           throw new Error('Invalid analysis response from backend.');
         }
 
-        setAnalysis(result);
+        if (active) {
+          setAnalysis(result);
+        }
       } catch (err) {
-        setError(err.message || 'Unable to analyze this image.');
+        if (err.name !== 'AbortError' && active) {
+          console.error('Diagram analysis error:', err);
+          setError(err.message || 'Unable to analyze this image.');
+        }
       } finally {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     };
 
     analyzeImage();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [imageFile]);
 
   const explorerDiagram = analysis
@@ -68,7 +87,8 @@ export default function Explore({ theme, toggleTheme }) {
         components: analysis.components.map((component) => ({
           id: component.id,
           name: component.name,
-          description: component.description || 'No description available.',
+          description:
+            component.description || 'No description available.',
 
           detailedDescription: [
             component.description,
@@ -124,7 +144,9 @@ export default function Explore({ theme, toggleTheme }) {
         {analysis && (
           <>
             <section>
-              <h2>{analysis.diagram?.title || 'Diagram Analysis'}</h2>
+              <h2>
+                {analysis.diagram?.title || 'Diagram Analysis'}
+              </h2>
 
               <p>{analysis.diagram?.overview}</p>
 
