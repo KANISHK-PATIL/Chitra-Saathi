@@ -4,6 +4,15 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 
 import Home from './pages/Home';
 import Upload from './pages/Upload';
+import Explore from './pages/Explore';
+
+// For sample testing
+
+// import HybridAudioTest from "./audio/HybridAudioTest";
+
+// function App() {
+//   return <HybridAudioTest />;
+// }
 
 import './styles/themes.css';
 
@@ -45,6 +54,16 @@ function App() {
               />
             }
           />
+
+          <Route
+            path="/explore"
+            element={
+              <Explore
+                theme={theme}
+                toggleTheme={toggleTheme}
+              />
+            }
+        />
         </Routes>
       </div>
     </BrowserRouter>

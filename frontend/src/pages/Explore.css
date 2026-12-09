@@ -1,0 +1,182 @@
+
+/* ===== EXPLORE PAGE ===== */
+
+.explore-page {
+  min-height: 100vh;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.explore-page main {
+  width: min(1150px, 90%);
+  margin: 0 auto;
+  padding: 55px 0 !important;
+}
+
+/* Page heading */
+
+.explore-page main > h1 {
+  font-family: Georgia, serif;
+  font-size: clamp(32px, 4vw, 46px);
+  font-weight: 400;
+  margin: 0 0 30px;
+}
+
+.explore-page main > p {
+  color: var(--color-muted);
+  line-height: 1.7;
+}
+
+/* Uploaded image card */
+
+.explore-page main > div:has(> img) {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  padding: 24px;
+  margin-bottom: 30px !important;
+}
+
+.explore-page main > div > h3 {
+  font-family: Georgia, serif;
+  font-size: 23px;
+  font-weight: 400;
+  margin: 0 0 18px;
+}
+
+.explore-page main > div > img {
+  display: block;
+  max-width: 100% !important;
+  max-height: 430px;
+  width: auto;
+  height: auto;
+  margin: auto;
+  border-radius: 10px;
+}
+
+/* Diagram explorer card */
+
+.explore-page main > main {
+  width: 100%;
+  padding: 30px !important;
+  margin-top: 25px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+}
+
+.explore-page main > main h2 {
+  font-family: Georgia, serif;
+  font-size: 30px;
+  font-weight: 400;
+  margin: 0 0 15px;
+}
+
+.explore-page main > main h3 {
+  font-size: 18px;
+  margin: 25px 0 15px;
+}
+
+.explore-page main > main p {
+  color: var(--color-muted);
+  line-height: 1.7;
+}
+
+/* Progress */
+
+.explore-page progress {
+  width: 100%;
+  height: 8px;
+  margin: 12px 0 20px;
+  accent-color: var(--color-accent);
+}
+
+/* Buttons */
+
+.explore-page button {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 10px 16px;
+  margin: 4px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  cursor: pointer;
+  font: inherit;
+  transition: 0.2s ease;
+}
+
+.explore-page button:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  transform: translateY(-1px);
+}
+
+.explore-page button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Audio player */
+
+.explore-page section[aria-label="Audio explanation"] {
+  margin-top: 25px;
+  padding: 22px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-bg);
+}
+
+.explore-page section[aria-label="Audio explanation"] h3 {
+  margin-top: 0;
+}
+
+.explore-page select,
+.explore-page input[type="range"] {
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+
+.explore-page select {
+  margin: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.explore-page input[type="range"] {
+  max-width: 220px;
+  vertical-align: middle;
+}
+
+/* Navigation */
+
+.explore-page a {
+  display: inline-block;
+  margin-top: 25px;
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.explore-page a:hover {
+  text-decoration: underline;
+}
+
+/* Responsive */
+
+@media (max-width: 600px) {
+  .explore-page main {
+    width: 90%;
+    padding: 30px 0 !important;
+  }
+
+  .explore-page main > main {
+    padding: 18px !important;
+  }
+
+  .explore-page main > div:has(> img) {
+    padding: 15px;
+  }
+}
