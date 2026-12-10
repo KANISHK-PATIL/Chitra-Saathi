@@ -9,7 +9,7 @@ const LANGUAGES = {
   marathi: "mr-IN",
 };
 
-export default function VoiceAssistant() {
+export default function VoiceAssistant({ onClose }) {
   const navigate = useNavigate();
   const location = useLocation();
 
