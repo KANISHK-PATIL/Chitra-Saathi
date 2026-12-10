@@ -248,78 +248,62 @@ export default function VoiceAssistant({ onClose }) {
   }, [stop]);
 
   return (
-    <section
-      aria-label="Chitra Saathi voice assistant"
-      style={{
-        position: "fixed",
-        right: "20px",
-        bottom: "20px",
-        zIndex: 9999,
-        width: "min(320px, calc(100vw - 40px))",
-        padding: "16px",
-        borderRadius: "16px",
-        background: "#241b25",
-        color: "#ffffff",
-        boxShadow: "0 4px 20px rgba(0,0,0,0.25)",
-      }}
+  <section
+    className="voice-assistant-panel"
+    aria-label="Chitra Saathi voice assistant"
+  >
+    <div className="voice-assistant-heading">
+      <div>
+        <span>CHITRA SAATHI</span>
+        <h2>Voice Assistant</h2>
+      </div>
+
+      <button
+        type="button"
+        className="voice-close-button"
+        onClick={onClose}
+        aria-label="Close voice assistant"
+      >
+        ×
+      </button>
+    </div>
+
+    <p aria-live="polite" role="status">
+      {message}
+    </p>
+
+    <p className="voice-status">
+      {listening
+        ? "Microphone is listening..."
+        : status === "speaking"
+          ? "Assistant is speaking..."
+          : "Assistant is ready."}
+    </p>
+
+    <button
+      type="button"
+      className="voice-speak-button"
+      onClick={startListening}
+      disabled={listening}
     >
-      <h2 style={{ margin: "0 0 8px", fontSize: "18px" }}>
-        Chitra Saathi Assistant
-      </h2>
+      {listening ? "Listening..." : "Start speaking"}
+    </button>
 
-      <p aria-live="polite" role="status">
-        {message}
+    <button
+      type="button"
+      className="voice-stop-button"
+      onClick={stop}
+    >
+      Stop audio
+    </button>
+
+    {error && (
+      <p role="alert" className="voice-error">
+        {error}
       </p>
-
-      <p style={{ fontSize: "13px" }}>
-        {listening
-          ? "Microphone is listening..."
-          : status === "speaking"
-            ? "Assistant is speaking..."
-            : "Assistant is ready."}
-      </p>
-
-      <button
-        type="button"
-        onClick={startListening}
-        disabled={listening}
-        aria-label="Start voice command"
-        style={{
-          width: "100%",
-          padding: "14px",
-          borderRadius: "10px",
-          border: "none",
-          cursor: listening ? "default" : "pointer",
-          background: listening ? "#777" : "#7c3aed",
-          color: "white",
-          fontSize: "16px",
-          fontWeight: "bold",
-        }}
-      >
-        {listening ? "Listening..." : "Speak"}
-      </button>
-
-      <button
-        type="button"
-        onClick={stop}
-        style={{
-          width: "100%",
-          marginTop: "8px",
-          padding: "10px",
-          borderRadius: "10px",
-          border: "1px solid #aaa",
-          background: "transparent",
-          color: "white",
-          cursor: "pointer",
-        }}
-      >
-        Stop audio
-      </button>
-
-      {error && (
-        <p role="alert" style={{ color: "#ffaaaa" }}>
-          {error}
-        </p>
+    )}
+  </section>
+);
       )}
     </section>
   );
