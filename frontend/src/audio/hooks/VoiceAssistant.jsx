@@ -1,3 +1,4 @@
+
 import "./VoiceAssistant.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -13,19 +14,11 @@ export default function VoiceAssistant({ onClose }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const {
-    status,
-    error,
-    speak,
-    stop,
-    replay,
-  } = useHybridSpeech();
+  const { status, error, speak, stop, replay } = useHybridSpeech();
 
   const [language, setLanguage] = useState("en-IN");
   const [listening, setListening] = useState(false);
-  const [message, setMessage] = useState(
-    "Voice assistant is ready."
-  );
+  const [message, setMessage] = useState("Voice assistant is ready.");
 
   const recognitionRef = useRef(null);
   const lastResponseRef = useRef("");
@@ -44,22 +37,12 @@ export default function VoiceAssistant({ onClose }) {
     [language, speak]
   );
 
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
-
-    setListening(false);
-  }, []);
-
   const handleCommand = useCallback(
     async (rawCommand) => {
       const command = rawCommand.toLowerCase().trim();
 
       setMessage(`You said: ${rawCommand}`);
 
-      // STOP SPEAKING
       if (
         command.includes("stop speaking") ||
         command.includes("stop audio") ||
@@ -70,7 +53,6 @@ export default function VoiceAssistant({ onClose }) {
         return;
       }
 
-      // REPEAT
       if (
         command.includes("repeat") ||
         command.includes("say again")
@@ -83,7 +65,6 @@ export default function VoiceAssistant({ onClose }) {
         return;
       }
 
-      // HELP
       if (
         command.includes("help") ||
         command.includes("commands")
@@ -94,16 +75,12 @@ export default function VoiceAssistant({ onClose }) {
         return;
       }
 
-      // LANGUAGE CHANGE
       if (
         command.includes("hindi") ||
         command.includes("हिंदी")
       ) {
         setLanguage(LANGUAGES.hindi);
-        await say(
-          "हिंदी भाषा चुनी गई है।",
-          LANGUAGES.hindi
-        );
+        await say("हिंदी भाषा चुनी गई है।", LANGUAGES.hindi);
         return;
       }
 
@@ -112,23 +89,16 @@ export default function VoiceAssistant({ onClose }) {
         command.includes("मराठी")
       ) {
         setLanguage(LANGUAGES.marathi);
-        await say(
-          "मराठी भाषा निवडली आहे.",
-          LANGUAGES.marathi
-        );
+        await say("मराठी भाषा निवडली आहे.", LANGUAGES.marathi);
         return;
       }
 
       if (command.includes("english")) {
         setLanguage(LANGUAGES.english);
-        await say(
-          "English language selected.",
-          LANGUAGES.english
-        );
+        await say("English language selected.", LANGUAGES.english);
         return;
       }
 
-      // NAVIGATION
       if (
         command.includes("go home") ||
         command.includes("home page")
@@ -158,7 +128,7 @@ export default function VoiceAssistant({ onClose }) {
         return;
       }
 
-      if (command.includes("go back") || command.includes("back")) {
+      if (command.includes("go back") || command === "back") {
         if (location.pathname === "/") {
           await say("You are already on the home page.");
         } else {
@@ -172,7 +142,7 @@ export default function VoiceAssistant({ onClose }) {
         "Sorry, I did not understand that command. Say help to hear the available commands."
       );
     },
-    [navigate, location.pathname, language, say, stop, replay]
+    [navigate, location.pathname, say, stop, replay]
   );
 
   const startListening = useCallback(() => {
@@ -187,10 +157,7 @@ export default function VoiceAssistant({ onClose }) {
       return;
     }
 
-    // Stop any previous recognition session.
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-    }
+    recognitionRef.current?.stop();
 
     const recognition = new SpeechRecognition();
 
@@ -205,9 +172,7 @@ export default function VoiceAssistant({ onClose }) {
     };
 
     recognition.onresult = async (event) => {
-      const transcript =
-        event.results[0][0].transcript;
-
+      const transcript = event.results[0][0].transcript;
       await handleCommand(transcript);
     };
 
@@ -219,9 +184,7 @@ export default function VoiceAssistant({ onClose }) {
           "Microphone permission denied. Please allow microphone access."
         );
       } else if (event.error !== "no-speech") {
-        setMessage(
-          `Speech recognition error: ${event.error}`
-        );
+        setMessage(`Speech recognition error: ${event.error}`);
       }
     };
 
@@ -234,7 +197,7 @@ export default function VoiceAssistant({ onClose }) {
 
     try {
       recognition.start();
-    } catch (err) {
+    } catch {
       setListening(false);
       setMessage("Unable to start the microphone.");
     }
@@ -248,62 +211,59 @@ export default function VoiceAssistant({ onClose }) {
   }, [stop]);
 
   return (
-  <section
-    className="voice-assistant-panel"
-    aria-label="Chitra Saathi voice assistant"
-  >
-    <div className="voice-assistant-heading">
-      <div>
-        <span>CHITRA SAATHI</span>
-        <h2>Voice Assistant</h2>
+    <section
+      className="voice-assistant-panel"
+      aria-label="Chitra Saathi voice assistant"
+    >
+      <div className="voice-assistant-heading">
+        <div>
+          <span>CHITRA SAATHI</span>
+          <h2>Voice Assistant</h2>
+        </div>
+
+        <button
+          type="button"
+          className="voice-close-button"
+          onClick={onClose}
+          aria-label="Close voice assistant"
+        >
+          ×
+        </button>
       </div>
+
+      <p aria-live="polite" role="status">
+        {message}
+      </p>
+
+      <p className="voice-status">
+        {listening
+          ? "Microphone is listening..."
+          : status === "speaking"
+            ? "Assistant is speaking..."
+            : "Assistant is ready."}
+      </p>
 
       <button
         type="button"
-        className="voice-close-button"
-        onClick={onClose}
-        aria-label="Close voice assistant"
+        className="voice-speak-button"
+        onClick={startListening}
+        disabled={listening}
       >
-        ×
+        {listening ? "Listening..." : "Start speaking"}
       </button>
-    </div>
 
-    <p aria-live="polite" role="status">
-      {message}
-    </p>
+      <button
+        type="button"
+        className="voice-stop-button"
+        onClick={stop}
+      >
+        Stop audio
+      </button>
 
-    <p className="voice-status">
-      {listening
-        ? "Microphone is listening..."
-        : status === "speaking"
-          ? "Assistant is speaking..."
-          : "Assistant is ready."}
-    </p>
-
-    <button
-      type="button"
-      className="voice-speak-button"
-      onClick={startListening}
-      disabled={listening}
-    >
-      {listening ? "Listening..." : "Start speaking"}
-    </button>
-
-    <button
-      type="button"
-      className="voice-stop-button"
-      onClick={stop}
-    >
-      Stop audio
-    </button>
-
-    {error && (
-      <p role="alert" className="voice-error">
-        {error}
-      </p>
-    )}
-  </section>
-);
+      {error && (
+        <p role="alert" className="voice-error">
+          {error}
+        </p>
       )}
     </section>
   );
