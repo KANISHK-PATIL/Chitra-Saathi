@@ -1098,3 +1098,66 @@
     object-fit: contain !important;
   }
 }
+
+
+/* Voice assistant navbar placement */
+
+.navbar-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-shrink: 0;
+}
+
+.voice-nav-button {
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e8dfe1;
+  border-radius: 50%;
+  background: transparent;
+  color: #542034;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.voice-nav-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.voice-nav-button:hover,
+.voice-nav-button.active {
+  background: #f0e2e7;
+  border-color: #b77b91;
+  transform: translateY(-2px);
+}
+
+.voice-nav-popover {
+  position: absolute;
+  top: calc(100% + 15px);
+  right: 55px;
+  z-index: 999;
+}
+
+.app-shell[data-theme="dark"] .voice-nav-button {
+  color: #e3b9ca;
+  border-color: var(--color-border);
+}
+
+.app-shell[data-theme="dark"] .voice-nav-button:hover {
+  background: var(--color-surface);
+}
+
+@media (max-width: 650px) {
+  .navbar-actions {
+    margin-left: auto;
+  }
+
+  .voice-nav-popover {
+    right: 0;
+  }
+}
