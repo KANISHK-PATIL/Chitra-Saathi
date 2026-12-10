@@ -6,6 +6,7 @@ import { useLocation, Link } from 'react-router-dom';
 
 import Navbar from '../components/Navbar';
 import DiagramExplorer from '../exploration/components/DiagramExplorer';
+import DiagramChat from '../exploration/components/DiagramChat';
 
 export default function Explore({ theme, toggleTheme }) {
   const location = useLocation();
