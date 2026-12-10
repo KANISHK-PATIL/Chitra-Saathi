@@ -1,9 +1,15 @@
-const { GroqOutputError, requestGroqJson } = require("./groq");
-const { visionConfiguration } = require("./vision");
 
-const MAX_QUESTION_LENGTH = 2_000;
-const MAX_ANSWER_LENGTH = 8_000;
+const {
+  GroqOutputError,
+  requestGroqJson,
+} = require("./groq");
+
+const MAX_QUESTION_LENGTH = 2000;
+const MAX_ANSWER_LENGTH = 8000;
 const MAX_REFERENCES = 25;
+
+const DEFAULT_CHAT_MODEL = "qwen/qwen3.8-27b";
+const DEFAULT_CHAT_TIMEOUT_MS = 30000;
 
 const CHAT_SYSTEM_PROMPT = [
   "Answer the user's question using only the supplied schema_version 1.0 diagram analysis.",
@@ -25,50 +31,119 @@ class ChatError extends Error {
   }
 }
 
+function chatConfiguration(env = process.env) {
+  const timeout = Number.parseInt(
+    env.CHAT_TIMEOUT_MS || env.VISION_TIMEOUT_MS || "30000",
+    10
+  );
+
+  return {
+    apiKey: env.CHAT_GROQ_API_KEY || env.GROQ_API_KEY || "",
+    model:
+      env.CHAT_GROQ_MODEL ||
+      env.GROQ_MODEL ||
+      DEFAULT_CHAT_MODEL,
+    timeoutMs:
+      Number.isSafeInteger(timeout) && timeout > 0
+        ? timeout
+        : DEFAULT_CHAT_TIMEOUT_MS,
+  };
+}
+
 function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
 }
 
 function validateChatResponse(response, analysis) {
   if (!isObject(response)) {
-    throw new ChatError(502, "invalid_chat_response", "Groq returned an invalid answer; no answer was provided.");
+    throw new ChatError(
+      502,
+      "invalid_chat_response",
+      "Groq returned an invalid answer; no answer was provided."
+    );
   }
+
   const keys = Object.keys(response).sort();
-  if (keys.length !== 2 || keys[0] !== "answer" || keys[1] !== "references") {
-    throw new ChatError(502, "invalid_chat_response", "Groq returned an invalid answer; no answer was provided.");
-  }
+
   if (
-    typeof response.answer !== "string"
-    || !response.answer.trim()
-    || response.answer.length > MAX_ANSWER_LENGTH
-    || !Array.isArray(response.references)
-    || response.references.length > MAX_REFERENCES
+    keys.length !== 2 ||
+    keys[0] !== "answer" ||
+    keys[1] !== "references"
   ) {
-    throw new ChatError(502, "invalid_chat_response", "Groq returned an invalid answer; no answer was provided.");
+    throw new ChatError(
+      502,
+      "invalid_chat_response",
+      "Groq returned an invalid answer; no answer was provided."
+    );
+  }
+
+  if (
+    typeof response.answer !== "string" ||
+    !response.answer.trim() ||
+    response.answer.length > MAX_ANSWER_LENGTH ||
+    !Array.isArray(response.references) ||
+    response.references.length > MAX_REFERENCES
+  ) {
+    throw new ChatError(
+      502,
+      "invalid_chat_response",
+      "Groq returned an invalid answer; no answer was provided."
+    );
   }
 
   const availableIds = {
-    label: new Set(analysis.labels.map(({ id }) => id)),
-    component: new Set(analysis.components.map(({ id }) => id)),
-    connection: new Set(analysis.connections.map(({ id }) => id)),
+    label: new Set(
+      (analysis.labels || []).map(({ id }) => id)
+    ),
+
+    component: new Set(
+      (analysis.components || []).map(({ id }) => id)
+    ),
+
+    connection: new Set(
+      (analysis.connections || []).map(({ id }) => id)
+    ),
   };
+
   const seen = new Set();
+
   const references = response.references.map((reference) => {
     if (
-      !isObject(reference)
-      || Object.keys(reference).length !== 2
-      || !["label", "component", "connection"].includes(reference.type)
-      || typeof reference.id !== "string"
-      || !availableIds[reference.type].has(reference.id)
+      !isObject(reference) ||
+      Object.keys(reference).length !== 2 ||
+      !["label", "component", "connection"].includes(
+        reference.type
+      ) ||
+      typeof reference.id !== "string" ||
+      !availableIds[reference.type].has(reference.id)
     ) {
-      throw new ChatError(502, "invalid_chat_response", "Groq returned an invalid answer reference; no answer was provided.");
+      throw new ChatError(
+        502,
+        "invalid_chat_response",
+        "Groq returned an invalid answer reference; no answer was provided."
+      );
     }
+
     const key = `${reference.type}:${reference.id}`;
+
     if (seen.has(key)) {
-      throw new ChatError(502, "invalid_chat_response", "Groq returned duplicate answer references; no answer was provided.");
+      throw new ChatError(
+        502,
+        "invalid_chat_response",
+        "Groq returned duplicate answer references; no answer was provided."
+      );
     }
+
     seen.add(key);
-    return { type: reference.type, id: reference.id };
+
+    return {
+      type: reference.type,
+      id: reference.id,
+    };
   });
 
   return {
@@ -84,32 +159,51 @@ async function answerDiagramQuestion(
   analysis,
   question,
   {
-    config = visionConfiguration(),
+    config = chatConfiguration(),
     requestJson = requestGroqJson,
   } = {}
 ) {
-  if (typeof question !== "string" || !question.trim() || question.length > MAX_QUESTION_LENGTH) {
-    throw new ChatError(400, "invalid_question", "Provide a non-empty question of at most 2000 characters.");
+  if (
+    typeof question !== "string" ||
+    !question.trim() ||
+    question.length > MAX_QUESTION_LENGTH
+  ) {
+    throw new ChatError(
+      400,
+      "invalid_question",
+      "Provide a non-empty question of at most 2000 characters."
+    );
   }
-  if (config.provider !== "groq" || !config.apiKey) {
+
+  // Chat uses its own Groq configuration.
+  // It does not depend on VISION_PROVIDER.
+  if (!config.apiKey) {
     throw new ChatError(
       503,
       "chat_unavailable",
-      "Diagram chat is unavailable because Groq is not explicitly configured; no answer was generated."
+      "Diagram chat is unavailable because the Groq API key is missing."
     );
   }
 
   let response;
+
   try {
     response = await requestJson({
       apiKey: config.apiKey,
       model: config.model,
       timeoutMs: config.timeoutMs,
+
       messages: [
-        { role: "system", content: CHAT_SYSTEM_PROMPT },
+        {
+          role: "system",
+          content: CHAT_SYSTEM_PROMPT,
+        },
         {
           role: "user",
-          content: JSON.stringify({ analysis, question: question.trim() }),
+          content: JSON.stringify({
+            analysis,
+            question: question.trim(),
+          }),
         },
       ],
     });
@@ -121,6 +215,9 @@ async function answerDiagramQuestion(
         "Groq returned invalid JSON; no answer was generated."
       );
     }
+
+    console.error("Diagram chat provider error:", error.message);
+
     throw new ChatError(
       503,
       "chat_unavailable",
@@ -134,6 +231,7 @@ async function answerDiagramQuestion(
 module.exports = {
   CHAT_SYSTEM_PROMPT,
   ChatError,
+  chatConfiguration,
   answerDiagramQuestion,
   validateChatResponse,
 };
