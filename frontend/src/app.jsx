@@ -6,7 +6,6 @@ import Home from "./pages/Home";
 import Upload from "./pages/Upload";
 import Explore from "./pages/Explore";
 
-import VoiceAssistant from "./audio/hooks/VoiceAssistant";
 
 import "./styles/themes.css";
 
@@ -60,7 +59,6 @@ function App() {
           />
         </Routes>
 
-        <VoiceAssistant />
       </div>
     </BrowserRouter>
   );
