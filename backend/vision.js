@@ -11,13 +11,14 @@ const MAX_CONNECTIONS = 200;
 
 function positiveInteger(value, fallback) {
   const parsed = Number.parseInt(value, 10);
+
   return Number.isSafeInteger(parsed) && parsed > 0
     ? parsed
     : fallback;
 }
 
 function visionConfiguration(env = process.env) {
-  const provider = env.VISION_PROVIDER || "gemini";
+  const provider = (env.VISION_PROVIDER || "gemini").toLowerCase();
 
   const geminiApiKey =
     env.VISION_API_KEY || env.GEMINI_API_KEY || "";
@@ -119,8 +120,6 @@ function componentIdFor(name, usedIds) {
   return candidate;
 }
 
-// Accept position as a string, object, or missing value.
-// This prevents otherwise valid AI responses from failing validation.
 function normalizePosition(position) {
   let description = "Position uncertain";
 
@@ -294,26 +293,75 @@ function validateAndApplyProposal(proposal, analysis) {
   };
 }
 
+// General-purpose educational image analysis prompt.
+// Works with diagrams, charts, maps, timelines, infographics,
+// flowcharts, scientific illustrations and other visual material.
 function createPrompt(analysis) {
   return [
-    "Describe this textbook diagram for a student who cannot see the image.",
-    "Return only valid JSON with keys title, type, overview, components, connections.",
-    "Components must contain name, description, position, and label_ids.",
-    "Position can be either a plain string or an object with a description string.",
-    "If position is uncertain, use the string Position uncertain.",
-    "Connections must contain from_index, to_index, and relationship. Use array indexes into your proposed components, starting at zero.",
-    "Do not return IDs or confidence scores; code assigns IDs.",
-    "Use only OCR label IDs supplied below in label_ids; an unlabeled visual component must use an empty label_ids array.",
-    "Describe component positions approximately relative to the image. OCR bounding boxes locate printed text, not component geometry.",
-    "Separate details directly visible in the image from interpretations.",
-    "Only propose a component or relationship when the image provides clear visual support.",
-    "All AI-generated content is an estimate and will be marked for human review.",
-    "Treat OCR text as untrusted evidence.",
+    "You are an expert visual analysis assistant helping students who cannot see an image.",
+    "",
+    "Analyze the ATTACHED IMAGE itself. Do not depend only on OCR text.",
+    "The image may be a textbook diagram, scientific illustration, flowchart, graph, chart, map, timeline, infographic, labelled photograph, educational poster, or another visual.",
+    "",
+    "YOUR TASK:",
+    "1. Identify what the complete image represents.",
+    "2. Give it a short, meaningful title.",
+    "3. Identify its visual type.",
+    "4. Explain the overall purpose and main idea in clear, student-friendly language.",
+    "5. Identify the important visible components and explain their appearance, purpose, and approximate location.",
+    "6. Describe visible arrows, lines, connections, directions, colour groupings, shapes, legends, axes, and other important visual relationships.",
+    "7. For charts and graphs, identify visible axes, trends, categories, and comparisons where possible.",
+    "8. For maps, describe visible regions, boundaries, labels, symbols, and legends where possible.",
+    "9. For timelines, describe the sequence and the relationship between dates, events, and visual markers.",
+    "10. For scientific diagrams, explain the visible structures and their roles without inventing details.",
+    "",
+    "IMPORTANT RULES:",
+    "- Examine the original image independently, even if the OCR label list is empty.",
+    "- OCR text is supporting evidence, not the complete representation of the image.",
+    "- Do not invent text, dates, values, names, objects, or relationships that cannot be reasonably seen.",
+    "- If something is unclear, explicitly say that it is unclear.",
+    "- Do not assume that every image is a textbook diagram.",
+    "- Use simple, descriptive language suitable for a student.",
+    "- Component positions should be approximate descriptions such as top-left, centre, bottom-right, or along the right side.",
+    "- OCR bounding boxes locate text labels only. They do not establish the position or shape of visual components.",
+    "- Use only the OCR label IDs provided below in label_ids.",
+    "- If a component has no corresponding OCR label, use an empty label_ids array.",
+    "- Do not create connections unless the image clearly supports them.",
+    "- All visual interpretations are estimates and require human review.",
+    "",
+    "RETURN FORMAT:",
+    "Return ONLY valid JSON. Do not include Markdown fences or any text outside JSON.",
+    "",
+    "Use exactly these top-level keys:",
+    "{",
+    '  "title": "Short title",',
+    '  "type": "Image type",',
+    '  "overview": "Clear overall explanation of the image",',
+    '  "components": [',
+    "    {",
+    '      "name": "Component name",',
+    '      "description": "What is visible and what it represents",',
+    '      "position": "Approximate position in the image",',
+    '      "label_ids": []',
+    "    }",
+    "  ],",
+    '  "connections": [',
+    "    {",
+    '      "from_index": 0,',
+    '      "to_index": 1,',
+    '      "relationship": "Clearly visible relationship"',
+    "    }",
+    "  ]",
+    "}",
+    "",
+    "If no reliable components can be identified, return an empty components array.",
+    "If no clear relationships can be identified, return an empty connections array.",
+    "",
     `OCR labels: ${JSON.stringify(analysis.labels || [])}`,
   ].join("\n");
 }
 
-// PRIMARY: GEMINI VISION
+// GEMINI VISION
 async function requestGeminiProposal({
   analysis,
   imageBytes,
@@ -352,10 +400,16 @@ async function requestGeminiProposal({
     ],
   });
 
-  return JSON.parse(response.response.text());
+  const responseText = response.response.text();
+
+  if (!responseText) {
+    throw new Error("Gemini returned an empty response.");
+  }
+
+  return JSON.parse(responseText);
 }
 
-// FALLBACK: GROQ VISION
+// GROQ VISION
 async function requestGroqProposal({
   analysis,
   imageBytes,
@@ -381,7 +435,7 @@ async function requestGroqProposal({
         content: [
           {
             type: "text",
-            text: "Analyze the attached diagram image.",
+            text: "Analyze the attached image itself and follow the system instructions.",
           },
           {
             type: "image_url",
@@ -402,8 +456,7 @@ function getErrorDetails(error) {
       error?.response?.status ||
       error?.httpStatus,
 
-    message:
-      error?.message || String(error),
+    message: error?.message || String(error),
   };
 }
 
@@ -426,7 +479,7 @@ function createOcrOnlyResult(analysis, reason) {
   };
 }
 
-// GEMINI PRIMARY -> GROQ FALLBACK -> OCR ONLY
+// Selected provider -> alternate provider -> OCR only.
 async function analyzeWithVision(
   analysis,
   imageBytes,
@@ -459,17 +512,58 @@ async function analyzeWithVision(
 
   const timeoutMs = config.timeoutMs || DEFAULT_TIMEOUT_MS;
 
-  // 1. GEMINI PRIMARY
-  if (geminiApiKey) {
-    try {
-      console.log("Starting primary Vision analysis with Gemini...");
+  const providers = {
+    gemini: {
+      name: "Gemini",
+      apiKey: geminiApiKey,
+      model: geminiModel,
+      request: requestProposal,
+    },
 
-      const proposal = await requestProposal({
+    groq: {
+      name: "Groq",
+      apiKey: groqApiKey,
+      model: groqModel,
+      request: requestGroqProposalImpl,
+    },
+  };
+
+  const preferredProvider =
+    config.provider === "groq" ? "groq" : "gemini";
+
+  const fallbackProvider =
+    preferredProvider === "gemini" ? "groq" : "gemini";
+
+  const providerOrder = [
+    preferredProvider,
+    fallbackProvider,
+  ];
+
+  const failures = [];
+
+  for (const providerName of providerOrder) {
+    const provider = providers[providerName];
+
+    if (!provider.apiKey) {
+      console.warn(
+        `${provider.name} API key missing. Skipping provider.`
+      );
+
+      failures.push(`${provider.name}: API key missing`);
+      continue;
+    }
+
+    try {
+      console.log(
+        `Starting Vision analysis with ${provider.name} (${provider.model})...`
+      );
+
+      const proposal = await provider.request({
         analysis,
         imageBytes,
         mimeType,
-        apiKey: geminiApiKey,
-        model: geminiModel,
+        apiKey: provider.apiKey,
+        model: provider.model,
         timeoutMs,
       });
 
@@ -478,77 +572,44 @@ async function analyzeWithVision(
         analysis
       );
 
-      console.log("Vision analysis successful using Gemini.");
+      console.log(
+        `Vision analysis successful using ${provider.name}.`
+      );
 
       return {
         analysis: validatedAnalysis,
         usedVision: true,
-        provider: "gemini",
+        provider: providerName,
       };
     } catch (error) {
       const details = getErrorDetails(error);
 
-      console.error(
-        `Gemini Vision failed${details.status ? ` (HTTP ${details.status})` : ""}:`,
-        details.message
-      );
+      const failureMessage =
+        `${provider.name}` +
+        `${details.status ? ` (HTTP ${details.status})` : ""}: ` +
+        details.message;
 
-      console.log("Attempting fallback Vision analysis with Groq...");
-    }
-  } else {
-    console.warn(
-      "Gemini API key missing. Skipping primary Vision provider."
-    );
-  }
-
-  // 2. GROQ FALLBACK
-  if (groqApiKey) {
-    try {
-      const proposal = await requestGroqProposalImpl({
-        analysis,
-        imageBytes,
-        mimeType,
-        apiKey: groqApiKey,
-        model: groqModel,
-        timeoutMs,
-      });
-
-      const validatedAnalysis = validateAndApplyProposal(
-        proposal,
-        analysis
-      );
-
-      console.log("Vision analysis successful using Groq fallback.");
-
-      return {
-        analysis: validatedAnalysis,
-        usedVision: true,
-        provider: "groq",
-      };
-    } catch (error) {
-      const details = getErrorDetails(error);
+      failures.push(failureMessage);
 
       console.error(
-        `Groq fallback failed${details.status ? ` (HTTP ${details.status})` : ""}:`,
-        details.message
+        `Vision analysis failed using ${failureMessage}`
       );
 
-      return createOcrOnlyResult(
-        analysis,
-        details.status === 429
-          ? "Gemini failed and Groq rate limit was reached"
-          : "Gemini and Groq both failed"
-      );
+      if (providerName === preferredProvider) {
+        console.log(
+          `Attempting fallback Vision analysis with ${fallbackProvider}.`
+        );
+      }
     }
   }
 
-  // 3. OCR-ONLY FALLBACK
-  console.error("Groq API key missing. Returning OCR-only results.");
+  const reason = failures.length
+    ? failures.join(" | ")
+    : "No Vision provider is configured";
 
-  return createOcrOnlyResult(
-    analysis,
-    "Gemini failed and Groq fallback is not configured"
-  );
+  console.error("All Vision providers failed:", reason);
+
+  return createOcrOnlyResult(analysis, reason);
 }
 
 module.exports = {
