@@ -22,25 +22,23 @@ function Navbar({ theme, toggleTheme }) {
         <button
           type="button"
           className={`voice-nav-button ${voiceOpen ? "active" : ""}`}
-          onClick={() => setVoiceOpen((open) => !open)}
-          aria-label={voiceOpen ? "Close voice assistant" : "Open voice assistant"}
-          aria-expanded={voiceOpen}
+          onClick={() => setVoiceOpen(!voiceOpen)}
+          aria-label="Voice Assistant"
           title="Voice Assistant"
+          aria-expanded={voiceOpen}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
             <rect
               x="9"
               y="2"
               width="6"
               height="13"
               rx="3"
-              fill="none"
               stroke="currentColor"
               strokeWidth="1.8"
             />
             <path
               d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"
-              fill="none"
               stroke="currentColor"
               strokeWidth="1.8"
               strokeLinecap="round"
@@ -59,7 +57,9 @@ function Navbar({ theme, toggleTheme }) {
 
         {voiceOpen && (
           <div className="voice-nav-popover">
-            <VoiceAssistant onClose={() => setVoiceOpen(false)} />
+            <VoiceAssistant
+              onClose={() => setVoiceOpen(false)}
+            />
           </div>
         )}
       </div>
