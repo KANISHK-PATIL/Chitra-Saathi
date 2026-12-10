@@ -215,6 +215,7 @@ export default function Explore({ theme, toggleTheme }) {
             )}
 
             <DiagramExplorer diagram={explorerDiagram} />
+            <DiagramChat analysis={analysis} />
 
           </>
         )}
