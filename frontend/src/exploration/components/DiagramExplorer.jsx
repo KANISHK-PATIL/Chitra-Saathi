@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import useDiagramNavigation from "../hooks/useDiagramNavigation";
 import { deriveRelatedComponents } from "../utils/navigationUtils";
-import AudioPlayer from "../../audio/components/AudioPlayer";
+import VoicePanel from "./VoicePanel";
 
 // Supported explanation languages
 const LANGUAGES = [
@@ -32,7 +32,7 @@ const TRANSLATION_URL = API_BASE_URL
   ? `${API_BASE_URL}/api/translation`
   : "/api/translation";
 
-export default function DiagramExplorer({ diagram }) {
+export default function DiagramExplorer({ diagram, analysis }) {
   const components = diagram?.components || [];
 
   const {
@@ -48,6 +48,42 @@ export default function DiagramExplorer({ diagram }) {
     relatedComponents.length > 0
       ? relatedComponents
       : deriveRelatedComponents(components, currentComponent);
+
+  const announce = (text) => {
+    if (!text) return;
+    window.dispatchEvent(
+      new CustomEvent("chitra-announce", { detail: { text } })
+    );
+  };
+
+  const announceComponent = (component) => {
+    if (!component) return;
+    announce(
+      `${component.name}. ${
+        component.explanation ||
+        component.detailedDescription ||
+        component.description ||
+        ""
+      }`
+    );
+  };
+
+  const handleSelectComponent = (component) => {
+    announceComponent(component);
+    selectComponent(component.id);
+  };
+
+  const handlePreviousComponent = () => {
+    const component = components[Math.max(currentIndex - 1, 0)];
+    announceComponent(component);
+    previousComponent();
+  };
+
+  const handleNextComponent = () => {
+    const component = components[Math.min(currentIndex + 1, components.length - 1)];
+    announceComponent(component);
+    nextComponent();
+  };
 
   // Language selection
   const [language, setLanguage] = useState("english");
@@ -209,7 +245,7 @@ export default function DiagramExplorer({ diagram }) {
           {components.map((component, index) => (
             <button
               key={component.id}
-              onClick={() => selectComponent(component.id)}
+              onClick={() => handleSelectComponent(component)}
               aria-current={
                 currentIndex === index ? "step" : undefined
               }
@@ -220,6 +256,23 @@ export default function DiagramExplorer({ diagram }) {
         </div>
 
       </section>
+
+      {analysis?.labels?.length > 0 && (
+        <section className="recognized-labels">
+          <h3>Recognised labels</h3>
+          <div>
+            {analysis.labels.map((label) => (
+              <button
+                key={label.id}
+                type="button"
+                onClick={() => announce(label.text)}
+              >
+                {label.text}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Current component */}
       <section
@@ -309,10 +362,14 @@ export default function DiagramExplorer({ diagram }) {
         </div>
 
         {/* Audio player */}
-        <AudioPlayer
-          key={`${currentComponent.id}-${language}`}
+        <VoicePanel
+          analysis={analysis}
+          diagram={diagram}
+          currentComponent={currentComponent}
+          relatedComponents={visibleRelatedComponents}
           text={translatedText}
           language={selectedLanguage?.code || "en-IN"}
+          selectedLanguage={selectedLanguage}
         />
 
       </section>
@@ -334,7 +391,7 @@ export default function DiagramExplorer({ diagram }) {
             {visibleRelatedComponents.map((component) => (
               <button
                 key={component.id}
-                onClick={() => selectComponent(component.id)}
+                onClick={() => handleSelectComponent(component)}
               >
                 {component.name}
               </button>
@@ -355,14 +412,14 @@ export default function DiagramExplorer({ diagram }) {
       <div className="component-controls">
 
         <button
-          onClick={previousComponent}
+          onClick={handlePreviousComponent}
           disabled={currentIndex === 0}
         >
           Previous
         </button>
 
         <button
-          onClick={nextComponent}
+          onClick={handleNextComponent}
           disabled={currentIndex === components.length - 1}
         >
           Next

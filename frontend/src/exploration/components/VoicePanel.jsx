@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import useHybridSpeech from "../../audio/hooks/useHybridSpeech";
 
 const MAX_CHUNK = 300;
+const EMPTY_COMPONENTS = [];
 
 const clean = (text) =>
   String(text || "")
@@ -37,9 +39,20 @@ function splitIntoChunks(text) {
   return chunks.length ? chunks : [String(text || "")];
 }
 
-export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
-  const components = diagram?.components || [];
+export default function VoicePanel({
+  analysis,
+  diagram,
+  currentComponent,
+  relatedComponents = [],
+  text,
+  language,
+  selectedLanguage,
+  onQuizMe,
+}) {
+  const components = diagram?.components ?? EMPTY_COMPONENTS;
   const labels = analysis?.labels || [];
+  const hybrid = useHybridSpeech();
+  const stopHybrid = hybrid.stop;
 
   const [status, setStatus] = useState("Voice guide is off.");
   const [microphoneStatus, setMicrophoneStatus] = useState("Microphone is off");
@@ -53,6 +66,8 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   const restartTimerRef = useRef(null);
   const chunkTimerRef = useRef(null);
   const speechRunRef = useRef(0);
+  const busyRef = useRef(false);
+  const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
   const externalMicRef = useRef(false);
@@ -64,6 +79,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   const runCommandRef = useRef(() => {});
   const startMicRef = useRef(() => {});
   const askQuestionRef = useRef(() => {});
+  const announceTextRef = useRef(() => {});
 
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
@@ -118,8 +134,14 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     guideSpeakingRef.current = false;
   };
 
+  const stopAllAudio = () => {
+    window.speechSynthesis?.cancel();
+    stopHybrid();
+  };
+
   const speak = (text, onDone) => {
     if (suppressSpeechRef.current) return;
+    stopHybrid();
     stopSpeech();
     guideSpeakingRef.current = true;
     pauseRecognition();
@@ -185,9 +207,17 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     speakNextChunk();
   };
 
+  useEffect(() => {
+    announceTextRef.current = (announcedText) => {
+      stopAllAudio();
+      speak(announcedText);
+    };
+  });
+
   const stopMic = () => {
     wantMicRef.current = false;
     questionModeRef.current = false;
+    busyRef.current = false;
     clearRestartTimer();
     setMicrophoneStatus("Microphone is off");
     const recognition = recognitionRef.current;
@@ -237,7 +267,12 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       const transcript = event.results?.[0]?.[0]?.transcript || "";
       if (questionModeRef.current) {
         questionModeRef.current = false;
-        if (transcript) askQuestionRef.current(transcript);
+        if (transcript) {
+          askQuestionRef.current(transcript);
+        } else {
+          busyRef.current = false;
+          setStatus("I did not hear a question. Try again.");
+        }
         return;
       }
       setStatus(`You said: ${transcript}`);
@@ -247,6 +282,8 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       if (event.error === "not-allowed") {
         wantMicRef.current = false;
         clearRestartTimer();
+        questionModeRef.current = false;
+        busyRef.current = false;
         setMicrophoneStatus("Microphone is off");
         setStatus("Microphone permission denied. Use the buttons instead.");
       } else if (event.error === "no-speech") {
@@ -293,6 +330,10 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
         detail: { owner: "voice-guide" },
       }));
       setMicrophoneStatus("Microphone is off");
+      if (questionModeRef.current) {
+        questionModeRef.current = false;
+        busyRef.current = false;
+      }
       if (wantMicRef.current) scheduleMicRestart(300);
     }
   };
@@ -300,30 +341,39 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     startMicRef.current = startMic;
   });
 
+  const searchableComponents = [
+    ...new Map(
+      [...components, ...relatedComponents].map((component) => [
+        component.id,
+        component,
+      ])
+    ).values(),
+  ];
+
   const findMatches = (spoken) => {
     const said = clean(spoken);
     if (!said) return [];
     const digits = said.match(/\b(\d+)\b/);
     if (digits) {
-      const byNumber = components[Number(digits[1]) - 1];
+      const byNumber = searchableComponents[Number(digits[1]) - 1];
       if (byNumber) return [byNumber];
     }
     for (const [word, value] of Object.entries(NUMBER_WORDS)) {
       if (new RegExp(`\\b${word}\\b`).test(said)) {
-        const byWord = components[value - 1];
+        const byWord = searchableComponents[value - 1];
         if (byWord) return [byWord];
       }
     }
-    const exact = components.filter((component) => clean(component.name) === said);
+    const exact = searchableComponents.filter((component) => clean(component.name) === said);
     if (exact.length) return exact;
-    const partial = components.filter(
+    const partial = searchableComponents.filter(
       (component) =>
         said.includes(clean(component.name)) ||
         clean(component.name).includes(said)
     );
     if (partial.length) return partial;
     const squeezed = said.replace(/ /g, "");
-    return components.filter(
+    return searchableComponents.filter(
       (component) => clean(component.name).replace(/ /g, "") === squeezed
     );
   };
@@ -398,7 +448,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   };
 
   const adjustRate = (direction) => {
-    const speeds = [0.75, 1, 1.25, 1.5, 2];
+    const speeds = [0.75, 1, 1.25, 1.5, 1.75, 2];
     const currentSpeedIndex = speeds.indexOf(rateRef.current);
     const nextSpeedIndex = Math.max(
       0,
@@ -430,8 +480,14 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     );
   };
 
+  const finishQuestion = () => {
+    busyRef.current = false;
+  };
+
   const askQuestion = (question) => {
-    setStatus(`Asking: ${question}`);
+    if (!question || !busyRef.current) return;
+    setStatus(`You asked: ${question}`);
+    stopHybrid();
     speak("Checking your question.");
     fetch(`${apiBase}/chat`, {
       method: "POST",
@@ -458,24 +514,40 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
           ? ` This answer refers to ${referenced.slice(0, 4).join(", ")}.`
           : "";
         setStatus(result.answer);
-        speak(`${result.answer}${tail} This answer comes from an unverified analysis.`);
+        speak(
+          `${result.answer}${tail} This answer comes from an unverified analysis.`,
+          finishQuestion
+        );
       })
       .catch(() => {
+        setStatus("The question service is unavailable.");
         speak(
-          "The question service is unavailable. You can type your question in the diagram chat instead."
+          "The question service is unavailable. You can type your question in the diagram chat instead.",
+          finishQuestion
         );
       });
   };
 
-  const listenForQuestion = () => {
-    if (!wantMicRef.current) {
-      speak("Start the voice guide before asking a spoken question.");
+  const handleDoubt = () => {
+    if (busyRef.current) return;
+    stopAllAudio();
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setStatus("Spoken questions need Chrome or Edge.");
+      speak(
+        "Spoken questions need Chrome or Edge. You can type your doubt in the chat box."
+      );
       return;
     }
+    busyRef.current = true;
+    wantMicRef.current = true;
     questionModeRef.current = true;
-    setStatus("Listening for your question. Say stop to cancel.");
-    speak("Ready. What is your question?");
+    setStatus("Listening for your question.");
+    speak("Listening for your question.");
   };
+
+  const listenForQuestion = handleDoubt;
 
   const fetchNotes = () => {
     setStatus("Preparing notes.");
@@ -590,6 +662,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   });
 
   const startGuide = () => {
+    stopAllAudio();
     indexRef.current = 0;
     wantMicRef.current = true;
     setStatus("Voice guide is on.");
@@ -599,6 +672,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   };
 
   const handleStop = () => {
+    stopAllAudio();
     stopSpeech();
     stopMic();
     setStatus("Stopped. Press Start voice guide to continue.");
@@ -611,6 +685,37 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   };
 
   useEffect(() => {
+    if (currentComponent) {
+      const index = components.findIndex(
+        (component) => component.id === currentComponent.id
+      );
+      if (index >= 0) indexRef.current = index;
+    }
+  }, [components, currentComponent]);
+
+  useEffect(() => {
+    stopHybrid();
+    return () => stopHybrid();
+  }, [text, language, stopHybrid]);
+
+  useEffect(() => {
+    const isActive = hybrid.status === "loading" || hybrid.status === "speaking";
+    if (isActive && !audioActiveRef.current) {
+      audioActiveRef.current = true;
+      window.dispatchEvent(new CustomEvent("chitra-audio-start"));
+    } else if (!isActive && audioActiveRef.current) {
+      audioActiveRef.current = false;
+      window.dispatchEvent(new CustomEvent("chitra-audio-stop"));
+    }
+  }, [hybrid.status]);
+
+  useEffect(() => () => {
+    if (audioActiveRef.current) {
+      window.dispatchEvent(new CustomEvent("chitra-audio-stop"));
+    }
+  }, []);
+
+  useEffect(() => {
     mountedRef.current = true;
     const onVoiceCommand = (event) => {
       if (typeof event.detail === "string") {
@@ -621,6 +726,11 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
           suppressSpeechRef.current = false;
         }
       }
+    };
+    const onAnnounce = (event) => {
+      const announcedText = event.detail?.text;
+      if (!announcedText) return;
+      announceTextRef.current(announcedText);
     };
     const onAudioStart = () => {
       externalAudioRef.current = true;
@@ -651,6 +761,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     };
 
     window.addEventListener("chitra-voice-command", onVoiceCommand);
+    window.addEventListener("chitra-announce", onAnnounce);
     window.addEventListener("chitra-audio-start", onAudioStart);
     window.addEventListener("chitra-audio-stop", onAudioStop);
     window.addEventListener("chitra-microphone-start", onMicrophoneStart);
@@ -666,6 +777,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     const suppressSpeechRefForCleanup = suppressSpeechRef;
     return () => {
       window.removeEventListener("chitra-voice-command", onVoiceCommand);
+      window.removeEventListener("chitra-announce", onAnnounce);
       window.removeEventListener("chitra-audio-start", onAudioStart);
       window.removeEventListener("chitra-audio-stop", onAudioStop);
       window.removeEventListener("chitra-microphone-start", onMicrophoneStart);
@@ -698,44 +810,98 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   }, []);
 
   return (
-    <section className="audio-panel voice-guide" aria-label="Voice learning guide">
-      <h3>Voice guide</h3>
-      <p role="status" aria-live="polite">{status}</p>
-      <p>{microphoneStatus}</p>
+    <section className="audio-panel" aria-label="Audio explanation">
+      <h3>Listen to explanation</h3>
+      <p>{selectedLanguage?.label || language}</p>
+      <p role="status" aria-live="polite">
+        {hybrid.status === "loading" && "Generating audio..."}
+        {hybrid.status === "speaking" && "Speaking..."}
+        {hybrid.status === "paused" && "Paused"}
+        {hybrid.status === "completed" && "Explanation completed"}
+        {hybrid.status === "error" && hybrid.error}
+        {hybrid.status === "idle" && status}
+      </p>
       <div>
-        <button type="button" onClick={startGuide}>Start voice guide</button>
-        <button type="button" onClick={readCurrent}>Play</button>
-        <button type="button" onClick={pauseGuide}>Pause</button>
-        <button type="button" onClick={resumeGuide}>Resume</button>
-        <button type="button" onClick={readCurrent}>Replay</button>
+        <button
+          type="button"
+          onClick={() => {
+            stopAllAudio();
+            if (!text) return;
+            hybrid.speak({ text, language, pace: rate });
+          }}
+          disabled={!text || hybrid.status === "loading"}
+        >
+          Play
+        </button>
+        <button
+          type="button"
+          onClick={hybrid.pause}
+          disabled={hybrid.status !== "speaking"}
+        >
+          Pause
+        </button>
+        <button
+          type="button"
+          onClick={hybrid.resume}
+          disabled={hybrid.status !== "paused"}
+        >
+          Resume
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            stopAllAudio();
+            hybrid.replay();
+          }}
+          disabled={!text}
+        >
+          Replay
+        </button>
         <button type="button" onClick={handleStop}>Stop</button>
       </div>
       <div>
-        <button type="button" onClick={readAll}>Read from start</button>
+        <button
+          type="button"
+          onClick={() => {
+            stopAllAudio();
+            readAll();
+          }}
+        >
+          Read from start
+        </button>
         <button type="button" onClick={goPrevious}>Previous</button>
         <button type="button" onClick={goNext}>Next</button>
-        <button type="button" onClick={() => handleCommand("quiz me")}>Quiz me</button>
+        <button type="button" onClick={handleDoubt}>I have a doubt</button>
+        <button type="button" onClick={() => handleCommand("quiz me")}>
+          Quiz me
+        </button>
         <button type="button" onClick={fetchNotes}>Notes</button>
         <button type="button" onClick={downloadNotes} disabled={!notesReady}>
           Download notes (.txt)
         </button>
       </div>
+      <div>
+        <button type="button" onClick={startGuide}>Start voice guide</button>
+      </div>
+      <p>{microphoneStatus}</p>
+      <label htmlFor="speech-speed">Speed</label>
+      <input
+        id="speech-speed"
+        type="range"
+        min="0.75"
+        max="2"
+        step="0.25"
+        value={rate}
+        onChange={handleRateChange}
+        aria-valuetext={`${rate} times speed`}
+      />
+      <span aria-hidden="true">{rate}x</span>
       <p>
         <small>
           Speech recognition works in Chrome and Edge and needs microphone
-          permission. Generated descriptions may be inaccurate.
+          permission.
         </small>
       </p>
-      <label htmlFor="voice-guide-speed">Speed</label>
-      <select
-        id="voice-guide-speed"
-        value={rate}
-        onChange={handleRateChange}
-      >
-        {[0.75, 1, 1.25, 1.5, 2].map((speed) => (
-          <option key={speed} value={speed}>{speed}x</option>
-        ))}
-      </select>
     </section>
   );
 }
