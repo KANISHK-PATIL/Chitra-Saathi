@@ -164,14 +164,8 @@ export default function useHybridSpeech() {
       audio.onerror = () => {
         if (generation !== generationRef.current) return;
 
-        cleanupAudio();
-
-        speakWithBrowser(
-          text,
-          language,
-          pace,
-          generation
-        );
+        setStatus("error");
+        setError("Audio could not start. Press Play again.");
       };
 
       try {
