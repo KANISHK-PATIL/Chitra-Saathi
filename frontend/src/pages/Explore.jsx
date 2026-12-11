@@ -7,7 +7,6 @@ import { useLocation, Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import DiagramExplorer from '../exploration/components/DiagramExplorer';
 import DiagramChat from '../exploration/components/DiagramChat';
-import VoiceLearningBar from '../exploration/components/VoiceLearningBar';
 
 export default function Explore({ theme, toggleTheme }) {
   const location = useLocation();
@@ -111,6 +110,7 @@ export default function Explore({ theme, toggleTheme }) {
   const explorerDiagram = analysis
     ? {
         title: analysis.diagram?.title || 'Untitled Diagram',
+        analysis,
 
         components: analysis.components.map((component) => ({
           id: component.id,
@@ -232,8 +232,7 @@ export default function Explore({ theme, toggleTheme }) {
               </p>
             )}
 
-            <DiagramExplorer diagram={explorerDiagram} />
-            <VoiceLearningBar analysis={analysis} diagram={explorerDiagram} />
+            <DiagramExplorer diagram={explorerDiagram} analysis={analysis} />
             <DiagramChat analysis={analysis} />
 
           </>
