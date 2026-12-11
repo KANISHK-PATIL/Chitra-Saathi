@@ -257,23 +257,6 @@ export default function DiagramExplorer({ diagram, analysis }) {
 
       </section>
 
-      {analysis?.labels?.length > 0 && (
-        <section className="recognized-labels">
-          <h3>Recognised labels</h3>
-          <div>
-            {analysis.labels.map((label) => (
-              <button
-                key={label.id}
-                type="button"
-                onClick={() => announce(label.text)}
-              >
-                {label.text}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* Current component */}
       <section
         className="component-explanation"

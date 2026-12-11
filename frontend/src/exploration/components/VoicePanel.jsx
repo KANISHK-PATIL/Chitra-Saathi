@@ -67,6 +67,8 @@ export default function VoicePanel({
   const chunkTimerRef = useRef(null);
   const speechRunRef = useRef(0);
   const busyRef = useRef(false);
+  const silenceTimerRef = useRef(null);
+  const accumulatedRef = useRef("");
   const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
@@ -211,6 +213,7 @@ export default function VoicePanel({
     announceTextRef.current = (announcedText) => {
       stopAllAudio();
       speak(announcedText);
+      if (wantMicRef.current) scheduleMicRestart(1400);
     };
   });
 
@@ -255,8 +258,8 @@ export default function VoicePanel({
     }
     const recognition = new SpeechRecognition();
     recognition.lang = "en-IN";
-    recognition.continuous = false;
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.onstart = () => {
       recognitionActiveRef.current = true;
       if (mountedRef.current) {
@@ -264,19 +267,33 @@ export default function VoicePanel({
       }
     };
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (questionModeRef.current) {
-        questionModeRef.current = false;
-        if (transcript) {
-          askQuestionRef.current(transcript);
-        } else {
-          busyRef.current = false;
-          setStatus("I did not hear a question. Try again.");
-        }
-        return;
+      let combined = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        const alternative = event.results[i]?.[0];
+        if (alternative?.transcript) combined += alternative.transcript + " ";
       }
-      setStatus(`You said: ${transcript}`);
-      runCommandRef.current(transcript);
+      combined = combined.trim();
+      if (!combined) return;
+      accumulatedRef.current = combined;
+      setStatus(`You said: ${combined}`);
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = setTimeout(() => {
+        silenceTimerRef.current = null;
+        const finalText = (accumulatedRef.current || "").trim();
+        accumulatedRef.current = "";
+        if (!finalText) return;
+        if (questionModeRef.current) {
+          questionModeRef.current = false;
+          if (finalText.split(/\s+/).length < 2) {
+            busyRef.current = false;
+            setStatus("I only heard part of your question. Please say it again.");
+            return;
+          }
+          askQuestionRef.current(finalText);
+          return;
+        }
+        runCommandRef.current(finalText);
+      }, 2500);
     };
     recognition.onerror = (event) => {
       if (event.error === "not-allowed") {
@@ -572,16 +589,112 @@ export default function VoicePanel({
       });
   };
 
-  const downloadNotes = () => {
+  const toMarkdown = (text) => {
+    const out = [];
+    const put = (line) => {
+      if (out.length && out[out.length - 1] !== "") out.push("");
+      out.push(line);
+    };
+    let inComponents = false;
+    let inLabels = false;
+
+    for (const raw of text.split("\n")) {
+      const line = raw.trimEnd();
+      if (!line) continue;
+      const t = line.trim();
+
+      if (/^Title:\s*/.test(t)) {
+        put("# " + t.replace(/^Title:\s*/, ""));
+        inComponents = false; inLabels = false; continue;
+      }
+      if (/^Diagram type:\s*/.test(t)) {
+        put("**Diagram type:** " + t.replace(/^Diagram type:\s*/, "")); continue;
+      }
+      if (/^Overview:\s*/.test(t)) {
+        put("## Overview"); put(t.replace(/^Overview:\s*/, "")); continue;
+      }
+      if (/^Image:\s*/.test(t)) {
+        put("*Image: " + t.replace(/^Image:\s*/, "") + "*"); continue;
+      }
+      if (/^(Recognised|Recognized) text labels:?$/.test(t)) {
+        put("## Recognised labels"); inLabels = true; inComponents = false; continue;
+      }
+      if (/^Higher-confidence readings/.test(t)) { put("### Higher confidence"); continue; }
+      if (/^Lower-confidence/.test(t)) { put("### Lower confidence"); continue; }
+      if (/^Components:?$/.test(t)) {
+        put("## Components"); inComponents = true; inLabels = false; continue;
+      }
+      if (/^Relationships:?$/.test(t)) { put("## Relationships"); inComponents = false; continue; }
+      if (/^Warnings:?$/.test(t)) { put("## Warnings"); inComponents = false; continue; }
+
+      const numbered = t.match(/^(\d+)\.\s+(.*)$/);
+      if (numbered && inComponents) {
+        const name = numbered[2].split(". ")[0];
+        put("### " + numbered[1] + ". " + name);
+        const rest = numbered[2].slice(name.length + 2).trim();
+        if (rest) put(rest);
+        continue;
+      }
+      if (numbered && inLabels) { put("- " + numbered[2]); continue; }
+      if (/^-\s+/.test(t)) { put(t); continue; }
+      if (/^(OCR confidence is a heuristic|AI-generated descriptions)/.test(t)) {
+        put("> " + t); continue;
+      }
+      put(t);
+    }
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  };
+
+  const toPdf = (text) => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    if (!doc) {
+      document.body.removeChild(frame);
+      speak("This browser cannot create a PDF.");
+      return;
+    }
+    doc.open();
+    doc.write(
+      "<!doctype html><html><head><meta charset='utf-8'><title>Diagram notes</title>" +
+        "<style>body{font:14px/1.6 Georgia,serif;margin:36px;white-space:pre-wrap}" +
+        "h1{font-size:15px;margin:0 0 18px}</style></head>" +
+        "<body><h1>Diagram notes</h1><div id='n'></div></body></html>"
+    );
+    doc.close();
+    doc.getElementById("n").textContent = text;
+    frame.onload = () => {
+      try {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+      } catch {
+        speak("This browser cannot create a PDF.");
+      }
+    };
+    setTimeout(() => {
+      if (frame.parentNode) frame.parentNode.removeChild(frame);
+    }, 60000);
+  };
+
+  const downloadNotes = (format) => {
     if (!notesRef.current) {
       speak("There are no notes yet. Say notes first.");
       return;
     }
-    const blob = new Blob([notesRef.current], { type: "text/plain;charset=utf-8" });
+    if (format === "pdf") {
+      toPdf(notesRef.current);
+      setStatus("Choose Save as PDF in the print dialog.");
+      return;
+    }
+    const isMarkdown = format === "md";
+    const payload = isMarkdown ? toMarkdown(notesRef.current) : notesRef.current;
+    const blob = new Blob([payload], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "diagram-notes.txt";
+    link.download = isMarkdown ? "diagram-notes.md" : "diagram-notes.txt";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -611,11 +724,13 @@ export default function VoicePanel({
     if (said === "pause" || said.startsWith("pause ")) { pauseGuide(); return; }
     if (said === "resume" || said.startsWith("resume ")) { resumeGuide(); return; }
     if (said === "play" || said.startsWith("play ")) { readCurrent(); return; }
-    if (said.includes("speed up") || said.includes("faster")) {
+    if (said.includes("speed up") || said.includes("faster") ||
+        said.includes("fast") || said.includes("speed increase")) {
       adjustRate(1);
       return;
     }
-    if (said.includes("slow down") || said.includes("slower")) {
+    if (said.includes("slow") || said.includes("slower") ||
+        said.includes("speed decrease")) {
       adjustRate(-1);
       return;
     }
@@ -639,7 +754,7 @@ export default function VoicePanel({
       return;
     }
     if (said.includes("note")) { fetchNotes(); return; }
-    if (said.includes("download")) { downloadNotes(); return; }
+    if (said.includes("download")) { downloadNotes("txt"); return; }
     if (said.includes("read") || said.includes("start") || said.includes("beginning")) {
       readAll(); return;
     }
@@ -876,8 +991,14 @@ export default function VoicePanel({
           Quiz me
         </button>
         <button type="button" onClick={fetchNotes}>Notes</button>
-        <button type="button" onClick={downloadNotes} disabled={!notesReady}>
+        <button type="button" onClick={() => downloadNotes("txt")} disabled={!notesReady}>
           Download notes (.txt)
+        </button>
+        <button type="button" onClick={() => downloadNotes("md")} disabled={!notesReady}>
+          Download notes (.md)
+        </button>
+        <button type="button" onClick={() => downloadNotes("pdf")} disabled={!notesReady}>
+          Download notes (.pdf)
         </button>
       </div>
       <div>
