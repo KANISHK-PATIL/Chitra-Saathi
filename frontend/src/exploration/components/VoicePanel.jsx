@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useHybridSpeech from "../../audio/hooks/useHybridSpeech";
 
 const MAX_CHUNK = 300;
@@ -74,6 +74,7 @@ export default function VoicePanel({
   const [relationTo, setRelationTo] = useState("");
   const [relationText, setRelationText] = useState("");
   const [relationBusy, setRelationBusy] = useState(false);
+  const [relationVersion, setRelationVersion] = useState(0);
   const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
@@ -87,6 +88,7 @@ export default function VoicePanel({
   const startMicRef = useRef(() => {});
   const askQuestionRef = useRef(() => {});
   const announceTextRef = useRef(() => {});
+  const announcedIdRef = useRef("");
 
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
@@ -217,7 +219,14 @@ export default function VoicePanel({
   useEffect(() => {
     announceTextRef.current = (announcedText) => {
       stopAllAudio();
-      speak(announcedText);
+      const spokenId = announcedIdRef.current;
+      const target = components.find((component) =>
+        spokenId
+          ? component.id === spokenId
+          : announcedText.startsWith(component.name)
+      );
+      const extra = target ? connectionsSentence(target) : "";
+      speak(`${announcedText}${extra}`);
       if (wantMicRef.current) scheduleMicRestart(1400);
     };
   });
@@ -373,12 +382,26 @@ export default function VoicePanel({
   ];
 
   const edges = Array.isArray(analysis?.connections) ? analysis.connections : [];
+  const storedRelations = useMemo(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.sessionStorage.getItem("chitra-relations");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [relationVersion]);
+  const allEdges = useMemo(
+    () => [...edges, ...storedRelations],
+    [edges, storedRelations]
+  );
 
   // Breadth-first search: level by level, so a component one hop away
   // always outranks one three hops away.
   const bfsNeighbours = (startId, maxHops = 2) => {
     const adjacency = new Map();
-    for (const edge of edges) {
+    for (const edge of allEdges) {
       const source = edge.from || edge.source_id;
       const target = edge.to || edge.target_id;
       if (!source || !target) continue;
@@ -406,7 +429,7 @@ export default function VoicePanel({
   };
 
   const edgesFor = (componentId) =>
-    edges.filter((edge) => {
+    allEdges.filter((edge) => {
       const source = edge.from || edge.source_id;
       const target = edge.to || edge.target_id;
       return source === componentId || target === componentId;
@@ -451,6 +474,26 @@ export default function VoicePanel({
       })
       .then((updated) => {
         if (typeof onAnalysisUpdate === "function") onAnalysisUpdate(updated);
+        const added = (updated.connections || []).find(
+          (edge) =>
+            (edge.from || edge.source_id) === relationFrom &&
+            (edge.to || edge.target_id) === relationTo &&
+            edge.relationship === relationText.trim()
+        );
+        if (added && typeof window !== "undefined") {
+          try {
+            const existing = JSON.parse(
+              window.sessionStorage.getItem("chitra-relations") || "[]"
+            );
+            window.sessionStorage.setItem(
+              "chitra-relations",
+              JSON.stringify([...existing, added])
+            );
+          } catch {
+            // storage unavailable; the relation still exists in this render
+          }
+        }
+        setRelationVersion((value) => value + 1);
         setRelationText("");
         setStatus("Relation recorded and marked for review.");
         speak(
@@ -684,6 +727,19 @@ export default function VoicePanel({
       return `${nameOf(other)}. ${edge.relationship}`;
     });
     return ` Connected to ${spoken.join(" Also connected to ")}`;
+  };
+
+  const connectionsSentence = (component) => {
+    if (!component) return "";
+    const linked = edgesFor(component.id);
+    if (!linked.length) return "";
+    const parts = linked.slice(0, 4).map((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      const other = source === component.id ? target : source;
+      return `${nameOf(other)}. ${edge.relationship}`;
+    });
+    return ` Connected to ${parts.join(" Also connected to ")}`;
   };
 
   const handleDoubt = () => {
@@ -998,6 +1054,7 @@ export default function VoicePanel({
       }
     };
     const onAnnounce = (event) => {
+      announcedIdRef.current = event.detail?.id || "";
       const announcedText = event.detail?.text;
       if (!announcedText) return;
       announceTextRef.current(announcedText);

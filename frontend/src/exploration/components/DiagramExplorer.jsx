@@ -44,15 +44,34 @@ export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate })
     previousComponent,
     selectComponent,
   } = useDiagramNavigation(components);
+  const graphEdges = analysis?.connections || [];
+  const graphRelated = currentComponent
+    ? graphEdges
+        .filter(
+          (edge) =>
+            (edge.from || edge.source_id) === currentComponent.id ||
+            (edge.to || edge.target_id) === currentComponent.id
+        )
+        .map((edge) => {
+          const source = edge.from || edge.source_id;
+          const target = edge.to || edge.target_id;
+          const other = source === currentComponent.id ? target : source;
+          return components.find((component) => component.id === other);
+        })
+        .filter(Boolean)
+    : [];
   const visibleRelatedComponents =
-    relatedComponents.length > 0
-      ? relatedComponents
-      : deriveRelatedComponents(components, currentComponent);
+    graphRelated.length > 0
+      ? graphRelated
+      : relatedComponents.length > 0
+        ? relatedComponents
+        : deriveRelatedComponents(components, currentComponent);
+  const relatedFromGraph = graphRelated.length > 0;
 
-  const announce = (text) => {
+  const announce = (text, id = "") => {
     if (!text) return;
     window.dispatchEvent(
-      new CustomEvent("chitra-announce", { detail: { text } })
+      new CustomEvent("chitra-announce", { detail: { text, id } })
     );
   };
 
@@ -64,7 +83,8 @@ export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate })
         component.detailedDescription ||
         component.description ||
         ""
-      }`
+      }`,
+      component.id
     );
   };
 
@@ -365,8 +385,9 @@ export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate })
           Related components
         </h3>
         <p>
-          Approximate only - derived from shared labels or nearby position, not
-          from verified connections.
+          {relatedFromGraph
+            ? "Connected by a recorded relation in this session."
+            : "Approximate only - derived from shared labels or nearby position, not from verified connections."}
         </p>
 
         {visibleRelatedComponents.length > 0 ? (
