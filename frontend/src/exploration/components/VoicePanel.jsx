@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import useHybridSpeech from "../../audio/hooks/useHybridSpeech";
+import { deriveRelationsFromDescriptions } from "../utils/relations";
 
 const MAX_CHUNK = 300;
 const EMPTY_COMPONENTS = [];
@@ -70,11 +71,6 @@ export default function VoicePanel({
   const busyRef = useRef(false);
   const silenceTimerRef = useRef(null);
   const accumulatedRef = useRef("");
-  const [relationFrom, setRelationFrom] = useState("");
-  const [relationTo, setRelationTo] = useState("");
-  const [relationText, setRelationText] = useState("");
-  const [relationBusy, setRelationBusy] = useState(false);
-  const [relationVersion, setRelationVersion] = useState(0);
   const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
@@ -382,19 +378,16 @@ export default function VoicePanel({
   ];
 
   const edges = Array.isArray(analysis?.connections) ? analysis.connections : [];
-  const storedRelations = useMemo(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw = window.sessionStorage.getItem("chitra-relations");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }, [relationVersion]);
+  // Edges come from the analysis itself. Nothing is typed in by hand: the
+  // vision model names connected components inside its own descriptions, and
+  // deriveRelationsFromDescriptions reads those mentions back out.
+  const derivedRelations = useMemo(
+    () => deriveRelationsFromDescriptions(components),
+    [components]
+  );
   const allEdges = useMemo(
-    () => [...edges, ...storedRelations],
-    [edges, storedRelations]
+    () => [...edges, ...derivedRelations],
+    [edges, derivedRelations]
   );
 
   // Breadth-first search: level by level, so a component one hop away
@@ -439,76 +432,6 @@ export default function VoicePanel({
     components.find((component) => component.id === componentId)?.name ||
     "another component";
 
-  const recordRelation = () => {
-    if (relationBusy) return;
-    if (!relationFrom || !relationTo || !relationText.trim()) {
-      speak("Choose both components and type the relation.");
-      return;
-    }
-    if (relationFrom === relationTo) {
-      speak("Choose two different components.");
-      return;
-    }
-    setRelationBusy(true);
-    setStatus("Recording relation.");
-    speak("Recording the relation.");
-    fetch(`${apiBase}/correct`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        analysis,
-        corrections: {
-          connections: [
-            {
-              from: relationFrom,
-              to: relationTo,
-              relationship: relationText.trim(),
-            },
-          ],
-        },
-      }),
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Correct failed (${response.status})`);
-        return response.json();
-      })
-      .then((updated) => {
-        if (typeof onAnalysisUpdate === "function") onAnalysisUpdate(updated);
-        const added = (updated.connections || []).find(
-          (edge) =>
-            (edge.from || edge.source_id) === relationFrom &&
-            (edge.to || edge.target_id) === relationTo &&
-            edge.relationship === relationText.trim()
-        );
-        if (added && typeof window !== "undefined") {
-          try {
-            const existing = JSON.parse(
-              window.sessionStorage.getItem("chitra-relations") || "[]"
-            );
-            window.sessionStorage.setItem(
-              "chitra-relations",
-              JSON.stringify([...existing, added])
-            );
-          } catch {
-            // storage unavailable; the relation still exists in this render
-          }
-        }
-        setRelationVersion((value) => value + 1);
-        setRelationText("");
-        setStatus("Relation recorded and marked for review.");
-        speak(
-          `Relation recorded. ${nameOf(relationFrom)} to ${nameOf(
-            relationTo
-          )}. It is marked for review.`
-        );
-      })
-      .catch((error) => {
-        console.warn("Relation failed:", error);
-        setStatus("The relation could not be recorded.");
-        speak("The relation could not be recorded.");
-      })
-      .finally(() => setRelationBusy(false));
-  };
 
   const findMatches = (spoken) => {
     const said = clean(spoken);
@@ -642,7 +565,7 @@ export default function VoicePanel({
       speak(`I could not find ${!first ? parts[0] : secondName} in this diagram.`);
       return;
     }
-    const direct = edges.find((edge) => {
+    const direct = allEdges.find((edge) => {
       const source = edge.from || edge.source_id;
       const target = edge.to || edge.target_id;
       return (
@@ -737,9 +660,12 @@ export default function VoicePanel({
       const source = edge.from || edge.source_id;
       const target = edge.to || edge.target_id;
       const other = source === component.id ? target : source;
-      return `${nameOf(other)}. ${edge.relationship}`;
+      const outward = source === component.id;
+      return outward
+        ? `${nameOf(other)}. Blood flows from this part to ${nameOf(other)}`
+        : `${nameOf(other)}. Blood flows from ${nameOf(other)} into this part`;
     });
-    return ` Connected to ${parts.join(" Also connected to ")}`;
+    return ` Connected to ${parts.join(". Also connected to ")}.`;
   };
 
   const handleDoubt = () => {
@@ -1215,43 +1141,6 @@ export default function VoicePanel({
       </div>
       <div>
         <button type="button" onClick={startGuide}>Start voice guide</button>
-      </div>
-      <div>
-        <label htmlFor="relation-from">Record a relation</label>
-        <select
-          id="relation-from"
-          value={relationFrom}
-          onChange={(event) => setRelationFrom(event.target.value)}
-        >
-          <option value="">From...</option>
-          {components.map((component) => (
-            <option key={component.id} value={component.id}>
-              {component.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="To component"
-          value={relationTo}
-          onChange={(event) => setRelationTo(event.target.value)}
-        >
-          <option value="">To...</option>
-          {components.map((component) => (
-            <option key={component.id} value={component.id}>
-              {component.name}
-            </option>
-          ))}
-        </select>
-        <input
-          aria-label="Relationship"
-          type="text"
-          value={relationText}
-          placeholder="Blood flows from here into the right atrium."
-          onChange={(event) => setRelationText(event.target.value)}
-        />
-        <button type="button" onClick={recordRelation} disabled={relationBusy}>
-          Add relation
-        </button>
       </div>
       <p>{microphoneStatus}</p>
       <label htmlFor="speech-speed">Speed</label>
