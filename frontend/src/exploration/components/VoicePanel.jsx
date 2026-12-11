@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import useHybridSpeech from "../../audio/hooks/useHybridSpeech";
+import { deriveRelationsFromDescriptions } from "../utils/relations";
 
 const MAX_CHUNK = 300;
 const EMPTY_COMPONENTS = [];
@@ -392,9 +393,13 @@ export default function VoicePanel({
       return [];
     }
   }, [relationVersion]);
+  const derivedRelations = useMemo(
+    () => deriveRelationsFromDescriptions(components),
+    [components]
+  );
   const allEdges = useMemo(
-    () => [...edges, ...storedRelations],
-    [edges, storedRelations]
+    () => [...edges, ...derivedRelations, ...storedRelations],
+    [edges, derivedRelations, storedRelations]
   );
 
   // Breadth-first search: level by level, so a component one hop away

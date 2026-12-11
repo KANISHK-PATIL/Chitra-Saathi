@@ -1,7 +1,8 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import useDiagramNavigation from "../hooks/useDiagramNavigation";
 import { deriveRelatedComponents } from "../utils/navigationUtils";
+import { deriveRelationsFromDescriptions } from "../utils/relations";
 import VoicePanel from "./VoicePanel";
 
 // Supported explanation languages
@@ -44,7 +45,16 @@ export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate })
     previousComponent,
     selectComponent,
   } = useDiagramNavigation(components);
-  const graphEdges = analysis?.connections || [];
+  // Connections the backend could verify, plus edges read back out of the
+  // component descriptions. Derived edges are marked so the UI can say so.
+  const graphEdges = useMemo(
+    () => [
+      ...(analysis?.connections || []),
+      ...deriveRelationsFromDescriptions(components),
+    ],
+    [analysis, components]
+  );
+  const hasDerivedEdges = graphEdges.some((edge) => edge.derived);
   const graphRelated = currentComponent
     ? graphEdges
         .filter(
@@ -386,7 +396,9 @@ export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate })
         </h3>
         <p>
           {relatedFromGraph
-            ? "Connected by a recorded relation in this session."
+            ? hasDerivedEdges
+              ? "Connected by a relation described in this diagram's own component text. Marked for review."
+              : "Connected by a recorded relation in this session."
             : "Approximate only - derived from shared labels or nearby position, not from verified connections."}
         </p>
 
