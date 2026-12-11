@@ -32,7 +32,7 @@ const TRANSLATION_URL = API_BASE_URL
   ? `${API_BASE_URL}/api/translation`
   : "/api/translation";
 
-export default function DiagramExplorer({ diagram, analysis }) {
+export default function DiagramExplorer({ diagram, analysis, onAnalysisUpdate }) {
   const components = diagram?.components || [];
 
   const {
@@ -353,6 +353,7 @@ export default function DiagramExplorer({ diagram, analysis }) {
           text={translatedText}
           language={selectedLanguage?.code || "en-IN"}
           selectedLanguage={selectedLanguage}
+          onAnalysisUpdate={onAnalysisUpdate}
         />
 
       </section>

@@ -48,6 +48,7 @@ export default function VoicePanel({
   language,
   selectedLanguage,
   onQuizMe,
+  onAnalysisUpdate,
 }) {
   const components = diagram?.components ?? EMPTY_COMPONENTS;
   const labels = analysis?.labels || [];
@@ -69,6 +70,10 @@ export default function VoicePanel({
   const busyRef = useRef(false);
   const silenceTimerRef = useRef(null);
   const accumulatedRef = useRef("");
+  const [relationFrom, setRelationFrom] = useState("");
+  const [relationTo, setRelationTo] = useState("");
+  const [relationText, setRelationText] = useState("");
+  const [relationBusy, setRelationBusy] = useState(false);
   const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
@@ -367,6 +372,101 @@ export default function VoicePanel({
     ).values(),
   ];
 
+  const edges = Array.isArray(analysis?.connections) ? analysis.connections : [];
+
+  // Breadth-first search: level by level, so a component one hop away
+  // always outranks one three hops away.
+  const bfsNeighbours = (startId, maxHops = 2) => {
+    const adjacency = new Map();
+    for (const edge of edges) {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      if (!source || !target) continue;
+      if (!adjacency.has(source)) adjacency.set(source, []);
+      if (!adjacency.has(target)) adjacency.set(target, []);
+      adjacency.get(source).push(target);
+      adjacency.get(target).push(source);
+    }
+    const seen = new Set([startId]);
+    const order = [];
+    let frontier = [startId];
+    for (let hop = 1; hop <= maxHops && frontier.length; hop += 1) {
+      const next = [];
+      for (const id of frontier) {
+        for (const neighbour of adjacency.get(id) || []) {
+          if (seen.has(neighbour)) continue;
+          seen.add(neighbour);
+          order.push(neighbour);
+          next.push(neighbour);
+        }
+      }
+      frontier = next;
+    }
+    return order;
+  };
+
+  const edgesFor = (componentId) =>
+    edges.filter((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      return source === componentId || target === componentId;
+    });
+
+  const nameOf = (componentId) =>
+    components.find((component) => component.id === componentId)?.name ||
+    "another component";
+
+  const recordRelation = () => {
+    if (relationBusy) return;
+    if (!relationFrom || !relationTo || !relationText.trim()) {
+      speak("Choose both components and type the relation.");
+      return;
+    }
+    if (relationFrom === relationTo) {
+      speak("Choose two different components.");
+      return;
+    }
+    setRelationBusy(true);
+    setStatus("Recording relation.");
+    speak("Recording the relation.");
+    fetch(`${apiBase}/correct`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        analysis,
+        corrections: {
+          connections: [
+            {
+              from: relationFrom,
+              to: relationTo,
+              relationship: relationText.trim(),
+            },
+          ],
+        },
+      }),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Correct failed (${response.status})`);
+        return response.json();
+      })
+      .then((updated) => {
+        if (typeof onAnalysisUpdate === "function") onAnalysisUpdate(updated);
+        setRelationText("");
+        setStatus("Relation recorded and marked for review.");
+        speak(
+          `Relation recorded. ${nameOf(relationFrom)} to ${nameOf(
+            relationTo
+          )}. It is marked for review.`
+        );
+      })
+      .catch((error) => {
+        console.warn("Relation failed:", error);
+        setStatus("The relation could not be recorded.");
+        speak("The relation could not be recorded.");
+      })
+      .finally(() => setRelationBusy(false));
+  };
+
   const findMatches = (spoken) => {
     const said = clean(spoken);
     if (!said) return [];
@@ -499,8 +599,29 @@ export default function VoicePanel({
       speak(`I could not find ${!first ? parts[0] : secondName} in this diagram.`);
       return;
     }
+    const direct = edges.find((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      return (
+        (source === first.id && target === second.id) ||
+        (source === second.id && target === first.id)
+      );
+    });
+    if (direct) {
+      speak(
+        `${first.name} and ${second.name} are connected. ${direct.relationship}`
+      );
+      return;
+    }
+    const hops = bfsNeighbours(first.id, 3);
+    if (hops.includes(second.id)) {
+      speak(
+        `${first.name} reaches ${second.name} through ${hops.indexOf(second.id) + 1} stored connection(s), but no direct relation is recorded.`
+      );
+      return;
+    }
     speak(
-      `I found ${first.name} and ${second.name}, but no stored connection is available in this analysis, so I cannot describe their relation.`
+      `No stored connection is available between ${first.name} and ${second.name}. Use the record relation form to add one.`
     );
   };
 
@@ -550,6 +671,19 @@ export default function VoicePanel({
           finishQuestion
         );
       });
+  };
+
+  const descriceConnections = (component) => {
+    if (!component) return "";
+    const linked = edgesFor(component.id);
+    if (!linked.length) return "";
+    const spoken = linked.slice(0, 4).map((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      const other = source === component.id ? target : source;
+      return `${nameOf(other)}. ${edge.relationship}`;
+    });
+    return ` Connected to ${spoken.join(" Also connected to ")}`;
   };
 
   const handleDoubt = () => {
@@ -1024,6 +1158,43 @@ export default function VoicePanel({
       </div>
       <div>
         <button type="button" onClick={startGuide}>Start voice guide</button>
+      </div>
+      <div>
+        <label htmlFor="relation-from">Record a relation</label>
+        <select
+          id="relation-from"
+          value={relationFrom}
+          onChange={(event) => setRelationFrom(event.target.value)}
+        >
+          <option value="">From...</option>
+          {components.map((component) => (
+            <option key={component.id} value={component.id}>
+              {component.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="To component"
+          value={relationTo}
+          onChange={(event) => setRelationTo(event.target.value)}
+        >
+          <option value="">To...</option>
+          {components.map((component) => (
+            <option key={component.id} value={component.id}>
+              {component.name}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Relationship"
+          type="text"
+          value={relationText}
+          placeholder="Blood flows from here into the right atrium."
+          onChange={(event) => setRelationText(event.target.value)}
+        />
+        <button type="button" onClick={recordRelation} disabled={relationBusy}>
+          Add relation
+        </button>
       </div>
       <p>{microphoneStatus}</p>
       <label htmlFor="speech-speed">Speed</label>
