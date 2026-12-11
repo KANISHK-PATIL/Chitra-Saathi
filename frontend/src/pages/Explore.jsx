@@ -128,6 +128,8 @@ export default function Explore({ theme, toggleTheme }) {
             .filter(Boolean)
             .join(' '),
 
+          label_ids: component.label_ids || [],
+          positionDescription: component.position?.description || '',
           relatedComponents: [],
           needsReview: component.needs_review,
         })),
@@ -209,29 +211,25 @@ export default function Explore({ theme, toggleTheme }) {
                   OCR and may be incomplete or inaccurate.
                 </p>
                 <ul>
-                  {analysis.labels.slice(0, 20).map((label) => (
-                    <li key={label.id}>
-                      {label.text}
-                      {label.ocr_confidence != null
-                        ? ` (confidence ${Math.round(label.ocr_confidence)}%)`
-                        : ''}
-                    </li>
-                  ))}
+                  {analysis.labels
+                    .filter(
+                      (label) =>
+                        label.ocr_confidence == null ||
+                        label.ocr_confidence >= 50
+                    )
+                    .slice(0, 12)
+                    .map((label) => (
+                      <li key={label.id}>{label.text}</li>
+                    ))}
                 </ul>
               </section>
             )}
 
-
             {analysis.warnings?.length > 0 && (
-              <section role="status">
-                <h2>Please review</h2>
-                <p>Descriptions come from OCR and AI and are not verified.</p>
-                <ul>
-                  {analysis.warnings.map((warning, index) => (
-                    <li key={index}>{warning}</li>
-                  ))}
-                </ul>
-              </section>
+              <p role="status">
+                Descriptions are generated automatically and may not be fully
+                accurate. Please verify important details.
+              </p>
             )}
 
             <DiagramExplorer diagram={explorerDiagram} />

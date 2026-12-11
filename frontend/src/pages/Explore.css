@@ -151,6 +151,44 @@
   vertical-align: middle;
 }
 
+/* Shared audio controls */
+
+.explore-page .audio-panel {
+  margin-top: 25px;
+  padding: 22px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-bg);
+}
+
+.explore-page .audio-panel h3 {
+  margin: 0 0 15px;
+  font-family: Georgia, serif;
+  font-size: 20px;
+  font-weight: 400;
+}
+
+.explore-page .audio-panel button {
+  padding: 10px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.explore-page .audio-panel button:focus-visible,
+.explore-page .audio-panel select:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.explore-page .audio-panel select {
+  margin: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
 /* Navigation */
 
 .explore-page a {

@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import useDiagramNavigation from "../hooks/useDiagramNavigation";
+import { deriveRelatedComponents } from "../utils/navigationUtils";
 import AudioPlayer from "../../audio/components/AudioPlayer";
 
 // Supported explanation languages
@@ -42,8 +43,11 @@ export default function DiagramExplorer({ diagram }) {
     nextComponent,
     previousComponent,
     selectComponent,
-    goToRelatedComponent,
   } = useDiagramNavigation(components);
+  const visibleRelatedComponents =
+    relatedComponents.length > 0
+      ? relatedComponents
+      : deriveRelatedComponents(components, currentComponent);
 
   // Language selection
   const [language, setLanguage] = useState("english");
@@ -319,16 +323,18 @@ export default function DiagramExplorer({ diagram }) {
         <h3>
           Related components
         </h3>
+        <p>
+          Approximate only - derived from shared labels or nearby position, not
+          from verified connections.
+        </p>
 
-        {relatedComponents.length > 0 ? (
+        {visibleRelatedComponents.length > 0 ? (
 
           <div>
-            {relatedComponents.map((component) => (
+            {visibleRelatedComponents.map((component) => (
               <button
                 key={component.id}
-                onClick={() =>
-                  goToRelatedComponent(component.id)
-                }
+                onClick={() => selectComponent(component.id)}
               >
                 {component.name}
               </button>
@@ -338,7 +344,7 @@ export default function DiagramExplorer({ diagram }) {
         ) : (
 
           <p>
-            No related components available.
+            No related components are available in this analysis.
           </p>
 
         )}
