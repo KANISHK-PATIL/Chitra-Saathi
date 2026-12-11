@@ -402,13 +402,20 @@ export default function VoicePanel({
 
   const summaryText = () => {
     const title = analysis?.diagram?.title || "This diagram";
+    const overview = (analysis?.diagram?.overview || "").trim();
+    const parts = [`This is the diagram of ${title}.`];
+    if (overview) parts.push(overview);
     if (components.length) {
-      return `${title} has ${components.length} components.`;
+      parts.push(`${components.length} components were identified.`);
+      parts.push(
+        `They are: ${components.map((component) => component.name).join(", ")}.`
+      );
+    } else if (labels.length) {
+      parts.push(
+        `No components were identified, but ${labels.length} text labels were recognised.`
+      );
     }
-    if (labels.length) {
-      return `${title} has no components, but ${labels.length} text labels were recognised.`;
-    }
-    return `${title} has no components and no text labels.`;
+    return parts.join(" ");
   };
 
   const readingDisclaimer =
@@ -430,7 +437,7 @@ export default function VoicePanel({
       return;
     }
     indexRef.current = 0;
-    speak(readingDisclaimer, () => readAt(0));
+    speak(`${summaryText()} ${readingDisclaimer}`, () => readAt(0));
   };
 
   const readCurrent = () => {
@@ -678,10 +685,24 @@ export default function VoicePanel({
     }, 60000);
   };
 
-  const downloadNotes = (format) => {
+  const downloadNotes = async (format) => {
     if (!notesRef.current) {
-      speak("There are no notes yet. Say notes first.");
-      return;
+      setStatus("Preparing notes.");
+      speak("Preparing your notes.");
+      try {
+        const response = await fetch(`${apiBase}/export`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(analysis),
+        });
+        if (!response.ok) throw new Error(`Export failed (${response.status})`);
+        notesRef.current = await response.text();
+        setNotesReady(true);
+      } catch {
+        setStatus("Notes are unavailable right now.");
+        speak("Notes are unavailable right now.");
+        return;
+      }
     }
     if (format === "pdf") {
       toPdf(notesRef.current);
