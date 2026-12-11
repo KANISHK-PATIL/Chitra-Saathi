@@ -210,7 +210,9 @@ export default function useHybridSpeech() {
     if (engine === "sarvam" && audioRef.current) {
       audioRef.current.pause();
     } else if (engine === "browser") {
-      window.speechSynthesis?.pause();
+      generationRef.current++;
+      window.speechSynthesis?.cancel();
+      utteranceRef.current = null;
       setStatus("paused");
     }
   }, [engine]);
@@ -221,10 +223,11 @@ export default function useHybridSpeech() {
         setError("Unable to resume audio.");
       });
     } else if (engine === "browser") {
-      window.speechSynthesis?.resume();
-      setStatus("speaking");
+      if (lastRequestRef.current) {
+        speak(lastRequestRef.current);
+      }
     }
-  }, [engine]);
+  }, [engine, speak]);
 
   const replay = useCallback(() => {
     if (lastRequestRef.current) {
@@ -233,8 +236,9 @@ export default function useHybridSpeech() {
   }, [speak]);
 
   useEffect(() => {
+    const generationRefForCleanup = generationRef;
     return () => {
-      generationRef.current++;
+      generationRefForCleanup.current++;
 
       cleanupAudio();
 

@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import useHybridSpeech from "../hooks/useHybridSpeech";
 
 export default function AudioPlayer({
@@ -7,20 +7,48 @@ export default function AudioPlayer({
   language = "en-IN",
 }) {
   const audio = useHybridSpeech();
+  const stopAudio = audio.stop;
   const [rate, setRate] = useState(1);
+  const audioActiveRef = useRef(false);
+
+  const announceAudioStart = useCallback(() => {
+    if (audioActiveRef.current) return;
+    audioActiveRef.current = true;
+    window.dispatchEvent(new CustomEvent("chitra-audio-start"));
+  }, []);
+
+  const announceAudioStop = useCallback(() => {
+    if (!audioActiveRef.current) return;
+    audioActiveRef.current = false;
+    window.dispatchEvent(new CustomEvent("chitra-audio-stop"));
+  }, []);
 
   // Stop previous audio when text or language changes.
   useEffect(() => {
-    audio.stop();
+    stopAudio();
 
     return () => {
-      audio.stop();
+      stopAudio();
+      announceAudioStop();
     };
-  }, [text, language]);
+  }, [text, language, stopAudio, announceAudioStop]);
+
+  useEffect(() => {
+    if (audio.status === "loading" || audio.status === "speaking") {
+      announceAudioStart();
+    } else {
+      announceAudioStop();
+    }
+  }, [audio.status, announceAudioStart, announceAudioStop]);
+
+  useEffect(() => () => {
+    announceAudioStop();
+  }, [announceAudioStop]);
 
   const handlePlay = () => {
     if (!text) return;
 
+    announceAudioStart();
     audio.speak({
       text,
       language,
@@ -34,12 +62,16 @@ export default function AudioPlayer({
     "mr-IN": "Marathi",
   };
 
+  const engineName = audio.engine === "browser"
+    ? "Browser voice"
+    : audio.engine === "sarvam"
+      ? "Sarvam"
+      : null;
+
   return (
-    <section aria-label="Audio explanation">
-      <h3>
-        Listen to explanation (
-        {languageNames[language] || language})
-      </h3>
+    <section className="audio-panel" aria-label="Audio explanation">
+      <h3>Listen to explanation</h3>
+      <p>{languageNames[language] || language}</p>
 
       <p aria-live="polite">
         {audio.status === "loading" && "Generating audio..."}
@@ -84,31 +116,26 @@ export default function AudioPlayer({
         </button>
       </div>
 
-      <label htmlFor="speech-rate">
-        Speech speed: {rate.toFixed(1)}x
-      </label>
-
-      <input
-        id="speech-rate"
-        type="range"
-        min="0.5"
-        max="1.5"
-        step="0.1"
-        value={rate}
-        onChange={(event) =>
-          setRate(Number(event.target.value))
-        }
-      />
-
-      <p>
-        Active engine: {audio.engine || "None"}
-      </p>
+      {audio.status === "speaking" && engineName && (
+        <p>Active engine: {engineName}</p>
+      )}
 
       {audio.error && (
         <p role="alert" style={{ color: "red" }}>
           {audio.error}
         </p>
       )}
+
+      <label htmlFor="speech-rate">Speed</label>
+      <select
+        id="speech-rate"
+        value={rate}
+        onChange={(event) => setRate(Number(event.target.value))}
+      >
+        {[0.75, 1, 1.25, 1.5, 2].map((speed) => (
+          <option key={speed} value={speed}>{speed}x</option>
+        ))}
+      </select>
     </section>
   );
 }

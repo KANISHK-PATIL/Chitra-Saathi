@@ -10,6 +10,12 @@ const LANGUAGES = {
   marathi: "mr-IN",
 };
 
+function dispatchWindowEvent(name, detail) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+}
+
 export default function VoiceAssistant({ onClose }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -22,11 +28,16 @@ export default function VoiceAssistant({ onClose }) {
 
   const recognitionRef = useRef(null);
   const lastResponseRef = useRef("");
+  const audioAnnouncedRef = useRef(false);
 
   const say = useCallback(
     async (text, selectedLanguage = language) => {
       lastResponseRef.current = text;
       setMessage(text);
+      if (!audioAnnouncedRef.current) {
+        audioAnnouncedRef.current = true;
+        dispatchWindowEvent("chitra-audio-start");
+      }
 
       await speak({
         text,
@@ -54,6 +65,13 @@ export default function VoiceAssistant({ onClose }) {
       }
 
       if (
+        /^(read( from the beginning| from start)?|next|previous|repeat|say again|pause|resume|play|speed up|faster|slow down|slower|quiz me|notes?|i have a doubt|i have doubt)\b/.test(command)
+      ) {
+        dispatchWindowEvent("chitra-voice-command", rawCommand);
+        return;
+      }
+
+      if (
         command.includes("repeat") ||
         command.includes("say again")
       ) {
@@ -70,7 +88,7 @@ export default function VoiceAssistant({ onClose }) {
         command.includes("commands")
       ) {
         await say(
-          "You can say: go home, upload diagram, explore diagram, change language to Hindi, change language to Marathi, repeat, or stop."
+          "You can say: go home, upload diagram, explore diagram, change language to Hindi, change language to Marathi. Shared page commands are: read from the beginning, next, previous, repeat, pause, resume, play, speed up, slow down, quiz me, notes, I have a doubt."
         );
         return;
       }
@@ -138,9 +156,12 @@ export default function VoiceAssistant({ onClose }) {
         return;
       }
 
-      await say(
-        "Sorry, I did not understand that command. Say help to hear the available commands."
-      );
+      const relayEvent = new CustomEvent("chitra-voice-command", {
+        detail: rawCommand,
+      });
+      relayEvent.relayAcknowledgement = true;
+      window.dispatchEvent(relayEvent);
+      await say("Handled on this page.");
     },
     [navigate, location.pathname, say, stop, replay]
   );
@@ -190,22 +211,86 @@ export default function VoiceAssistant({ onClose }) {
 
     recognition.onend = () => {
       setListening(false);
-      recognitionRef.current = null;
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        dispatchWindowEvent("chitra-microphone-stop", {
+          owner: "navbar-assistant",
+        });
+      }
     };
 
     recognitionRef.current = recognition;
 
     try {
+      dispatchWindowEvent("chitra-microphone-start", {
+        owner: "navbar-assistant",
+      });
       recognition.start();
     } catch {
+      recognitionRef.current = null;
+      dispatchWindowEvent("chitra-microphone-stop", {
+        owner: "navbar-assistant",
+      });
       setListening(false);
       setMessage("Unable to start the microphone.");
     }
   }, [language, handleCommand]);
 
   useEffect(() => {
+    if (status === "loading" || status === "speaking") {
+      if (!audioAnnouncedRef.current) {
+        audioAnnouncedRef.current = true;
+        dispatchWindowEvent("chitra-audio-start");
+      }
+    } else if (audioAnnouncedRef.current) {
+      audioAnnouncedRef.current = false;
+      dispatchWindowEvent("chitra-audio-stop");
+    }
+  }, [status]);
+
+  useEffect(() => {
+    const onMicrophoneStart = (event) => {
+      if (event.detail?.owner === "navbar-assistant") return;
+      const recognition = recognitionRef.current;
+      if (!recognition) return;
+      try {
+        recognition.abort();
+      } catch {
+        // Recognition may already have stopped.
+      }
+    };
+    const onAudioStart = () => {
+      const recognition = recognitionRef.current;
+      if (!recognition) return;
+      try {
+        recognition.abort();
+      } catch {
+        // Recognition may already have stopped.
+      }
+    };
+    window.addEventListener("chitra-microphone-start", onMicrophoneStart);
+    window.addEventListener("chitra-audio-start", onAudioStart);
     return () => {
-      recognitionRef.current?.stop();
+      window.removeEventListener("chitra-microphone-start", onMicrophoneStart);
+      window.removeEventListener("chitra-audio-start", onAudioStart);
+      const recognitionRefForCleanup = recognitionRef;
+      const recognition = recognitionRefForCleanup.current;
+      recognitionRefForCleanup.current = null;
+      try {
+        recognition?.abort();
+      } catch {
+        // Recognition may already have stopped.
+      }
+      if (recognition) {
+        dispatchWindowEvent("chitra-microphone-stop", {
+          owner: "navbar-assistant",
+        });
+      }
+      const audioAnnouncedRefForCleanup = audioAnnouncedRef;
+      if (audioAnnouncedRefForCleanup.current) {
+        audioAnnouncedRefForCleanup.current = false;
+        dispatchWindowEvent("chitra-audio-stop");
+      }
       stop();
     };
   }, [stop]);

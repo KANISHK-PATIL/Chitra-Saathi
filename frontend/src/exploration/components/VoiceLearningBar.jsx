@@ -42,19 +42,72 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   const labels = analysis?.labels || [];
 
   const [status, setStatus] = useState("Voice guide is off.");
-  const [listening, setListening] = useState(false);
+  const [microphoneStatus, setMicrophoneStatus] = useState("Microphone is off");
   const [notesReady, setNotesReady] = useState(false);
+  const [rate, setRate] = useState(1);
 
   const indexRef = useRef(0);
   const wantMicRef = useRef(false);
   const recognitionRef = useRef(null);
+  const recognitionActiveRef = useRef(false);
+  const restartTimerRef = useRef(null);
   const chunkTimerRef = useRef(null);
+  const speechRunRef = useRef(0);
+  const guideSpeakingRef = useRef(false);
+  const externalAudioRef = useRef(false);
+  const externalMicRef = useRef(false);
+  const questionModeRef = useRef(false);
+  const rateRef = useRef(rate);
+  const mountedRef = useRef(false);
+  const suppressSpeechRef = useRef(false);
   const notesRef = useRef("");
   const runCommandRef = useRef(() => {});
+  const startMicRef = useRef(() => {});
+  const askQuestionRef = useRef(() => {});
 
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
+  const clearRestartTimer = () => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  };
+
+  const scheduleMicRestart = (delay = 300) => {
+    clearRestartTimer();
+    restartTimerRef.current = setTimeout(() => {
+      restartTimerRef.current = null;
+      if (
+        wantMicRef.current &&
+        !guideSpeakingRef.current &&
+        !externalAudioRef.current &&
+        !externalMicRef.current
+      ) {
+        startMicRef.current();
+      }
+    }, delay);
+  };
+
+  const pauseRecognition = () => {
+    clearRestartTimer();
+    const recognition = recognitionRef.current;
+    if (recognition) {
+      try {
+        recognition.abort();
+      } catch {
+        // Recognition may already have stopped.
+      }
+    }
+    if (wantMicRef.current) {
+      setMicrophoneStatus("Microphone is on - paused while speaking");
+    } else {
+      setMicrophoneStatus("Microphone is off");
+    }
+  };
+
   const stopSpeech = () => {
+    speechRunRef.current += 1;
     if (chunkTimerRef.current) {
       clearTimeout(chunkTimerRef.current);
       chunkTimerRef.current = null;
@@ -62,33 +115,55 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    guideSpeakingRef.current = false;
   };
 
   const speak = (text, onDone) => {
+    if (suppressSpeechRef.current) return;
+    stopSpeech();
+    guideSpeakingRef.current = true;
+    pauseRecognition();
     if (typeof window === "undefined" || !window.speechSynthesis) {
       setStatus("This browser cannot speak text.");
+      guideSpeakingRef.current = false;
+      scheduleMicRestart();
       if (onDone) onDone();
       return;
     }
     const synth = window.speechSynthesis;
-    stopSpeech();
     const chunks = splitIntoChunks(text);
     let position = 0;
+    const speechRun = speechRunRef.current;
+    let completed = false;
+
+    const finish = () => {
+      if (completed || speechRun !== speechRunRef.current) return;
+      completed = true;
+      guideSpeakingRef.current = false;
+      if (wantMicRef.current) {
+        setMicrophoneStatus("Microphone is off");
+        scheduleMicRestart(300);
+      } else {
+        setMicrophoneStatus("Microphone is off");
+      }
+      if (onDone) onDone();
+    };
 
     const speakNextChunk = () => {
+      if (speechRun !== speechRunRef.current) return;
       if (position >= chunks.length) {
         if (chunkTimerRef.current) {
           clearTimeout(chunkTimerRef.current);
           chunkTimerRef.current = null;
         }
-        if (onDone) onDone();
+        finish();
         return;
       }
       const chunk = chunks[position];
       position += 1;
       const utterance = new SpeechSynthesisUtterance(chunk);
       utterance.lang = "en-IN";
-      utterance.rate = 1;
+      utterance.rate = rateRef.current;
       const guardMs = Math.ceil(chunk.length / 12) * 1000 + 3000;
       chunkTimerRef.current = setTimeout(speakNextChunk, guardMs);
       const clearGuard = () => {
@@ -97,8 +172,14 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
           chunkTimerRef.current = null;
         }
       };
-      utterance.onend = () => { clearGuard(); speakNextChunk(); };
-      utterance.onerror = () => { clearGuard(); speakNextChunk(); };
+      utterance.onend = () => {
+        clearGuard();
+        if (speechRun === speechRunRef.current) speakNextChunk();
+      };
+      utterance.onerror = () => {
+        clearGuard();
+        if (speechRun === speechRunRef.current) speakNextChunk();
+      };
       synth.speak(utterance);
     };
     speakNextChunk();
@@ -106,52 +187,118 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
 
   const stopMic = () => {
     wantMicRef.current = false;
-    setListening(false);
+    questionModeRef.current = false;
+    clearRestartTimer();
+    setMicrophoneStatus("Microphone is off");
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
-    try { recognition?.stop(); } catch { /* already stopped */ }
+    recognitionActiveRef.current = false;
+    if (recognition) {
+      window.dispatchEvent(new CustomEvent("chitra-microphone-stop", {
+        detail: { owner: "voice-guide" },
+      }));
+    }
+    try {
+      recognition?.abort();
+    } catch {
+      // Recognition may already have stopped.
+    }
   };
 
   const startMic = () => {
+    if (
+      !wantMicRef.current ||
+      guideSpeakingRef.current ||
+      externalAudioRef.current ||
+      externalMicRef.current ||
+      recognitionActiveRef.current ||
+      recognitionRef.current
+    ) {
+      return;
+    }
     const SpeechRecognition =
       window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setStatus("Speech recognition needs Chrome or Edge. Use the buttons instead.");
+      setMicrophoneStatus("Microphone is off");
       return;
     }
-    wantMicRef.current = true;
     const recognition = new SpeechRecognition();
     recognition.lang = "en-IN";
     recognition.continuous = false;
     recognition.interimResults = false;
-    recognition.onstart = () => setListening(true);
+    recognition.onstart = () => {
+      recognitionActiveRef.current = true;
+      if (mountedRef.current) {
+        setMicrophoneStatus("Microphone is on - listening");
+      }
+    };
     recognition.onresult = (event) => {
       const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (questionModeRef.current) {
+        questionModeRef.current = false;
+        if (transcript) askQuestionRef.current(transcript);
+        return;
+      }
       setStatus(`You said: ${transcript}`);
       runCommandRef.current(transcript);
     };
     recognition.onerror = (event) => {
       if (event.error === "not-allowed") {
         wantMicRef.current = false;
-        setListening(false);
-        setStatus("Microphone permission denied. Please use the buttons.");
+        clearRestartTimer();
+        setMicrophoneStatus("Microphone is off");
+        setStatus("Microphone permission denied. Use the buttons instead.");
       } else if (event.error === "no-speech") {
-        setStatus("I did not hear anything. Try again, or use the buttons.");
+        scheduleMicRestart(400);
       }
     };
     recognition.onend = () => {
-      setListening(false);
-      recognitionRef.current = null;
-      const canRestart =
-        wantMicRef.current &&
-        !(window.speechSynthesis && window.speechSynthesis.speaking);
-      if (canRestart) {
-        try { startMic(); } catch { /* ignore */ }
+      recognitionActiveRef.current = false;
+      const wasCurrentRecognition = recognitionRef.current === recognition;
+      if (wasCurrentRecognition) {
+        recognitionRef.current = null;
+        window.dispatchEvent(new CustomEvent("chitra-microphone-stop", {
+          detail: { owner: "voice-guide" },
+        }));
       }
+      if (!mountedRef.current) return;
+      if (externalMicRef.current) {
+        setMicrophoneStatus("Microphone is on - listening");
+      } else if (guideSpeakingRef.current || externalAudioRef.current) {
+        if (wantMicRef.current) {
+          setMicrophoneStatus("Microphone is on - paused while speaking");
+        }
+      } else if (wantMicRef.current) {
+        setMicrophoneStatus("Microphone is off");
+      }
+      if (wantMicRef.current) scheduleMicRestart(eventErrorNoSpeech ? 400 : 300);
+    };
+    let eventErrorNoSpeech = false;
+    const originalOnError = recognition.onerror;
+    recognition.onerror = (event) => {
+      eventErrorNoSpeech = event.error === "no-speech";
+      originalOnError(event);
     };
     recognitionRef.current = recognition;
-    try { recognition.start(); } catch { setListening(false); }
+    try {
+      window.dispatchEvent(new CustomEvent("chitra-microphone-start", {
+        detail: { owner: "voice-guide" },
+      }));
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      recognitionActiveRef.current = false;
+      window.dispatchEvent(new CustomEvent("chitra-microphone-stop", {
+        detail: { owner: "voice-guide" },
+      }));
+      setMicrophoneStatus("Microphone is off");
+      if (wantMicRef.current) scheduleMicRestart(300);
+    }
   };
+  useEffect(() => {
+    startMicRef.current = startMic;
+  });
 
   const findMatches = (spoken) => {
     const said = clean(spoken);
@@ -189,18 +336,16 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   const summaryText = () => {
     const title = analysis?.diagram?.title || "This diagram";
     if (components.length) {
-      const names = components.slice(0, 8).map((c) => c.name).join(", ");
-      return `${title} has ${components.length} components: ${names}.`;
+      return `${title} has ${components.length} components.`;
     }
     if (labels.length) {
-      const labelNames = labels.slice(0, 10).map((l) => l.text).join(", ");
-      return `${title} has no components, but ${labels.length} text labels were recognised: ${labelNames}.`;
+      return `${title} has no components, but ${labels.length} text labels were recognised.`;
     }
     return `${title} has no components and no text labels.`;
   };
 
-  const reviewWarning =
-    "Descriptions come from OCR and AI and are not verified. Please check them.";
+  const readingDisclaimer =
+    "This description was generated automatically and may not be fully accurate.";
 
   const readAt = (index) => {
     if (index >= components.length) {
@@ -214,11 +359,11 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
 
   const readAll = () => {
     if (!components.length) {
-      speak(`${summaryText()} ${reviewWarning}`);
+      speak(summaryText());
       return;
     }
     indexRef.current = 0;
-    speak(`${summaryText()} ${reviewWarning} Reading from the beginning.`, () => readAt(0));
+    speak(readingDisclaimer, () => readAt(0));
   };
 
   const readCurrent = () => {
@@ -240,6 +385,29 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     if (!components.length) { speak("There are no components."); return; }
     indexRef.current = Math.max(indexRef.current - 1, 0);
     readCurrent();
+  };
+
+  const pauseGuide = () => {
+    stopSpeech();
+    setStatus("Speech stopped. Resume will repeat the current component.");
+    if (wantMicRef.current) scheduleMicRestart(300);
+  };
+
+  const resumeGuide = () => {
+    readCurrent();
+  };
+
+  const adjustRate = (direction) => {
+    const speeds = [0.75, 1, 1.25, 1.5, 2];
+    const currentSpeedIndex = speeds.indexOf(rateRef.current);
+    const nextSpeedIndex = Math.max(
+      0,
+      Math.min(speeds.length - 1, currentSpeedIndex + direction)
+    );
+    const nextRate = speeds[nextSpeedIndex];
+    rateRef.current = nextRate;
+    setRate(nextRate);
+    setStatus(`Speech speed set to ${nextRate}x.`);
   };
 
   const handleRelation = (spoken) => {
@@ -300,37 +468,13 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
   };
 
   const listenForQuestion = () => {
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      speak("Speech recognition is not available. Please type your question in the chat.");
+    if (!wantMicRef.current) {
+      speak("Start the voice guide before asking a spoken question.");
       return;
     }
-    wantMicRef.current = false;
-    const existing = recognitionRef.current;
-    recognitionRef.current = null;
-    try { existing?.stop(); } catch { /* ignore */ }
-    setTimeout(() => {
-      const questionRecognition = new SpeechRecognition();
-      questionRecognition.lang = "en-IN";
-      questionRecognition.continuous = false;
-      questionRecognition.interimResults = false;
-      questionRecognition.onresult = (event) => {
-        const question = event.results?.[0]?.[0]?.transcript || "";
-        if (question) askQuestion(question);
-      };
-      questionRecognition.onerror = () => {
-        speak("I did not catch the question. Please try again or use the chat.");
-      };
-      questionRecognition.onend = () => {
-        setListening(false);
-        if (wantMicRef.current) {
-          try { startMic(); } catch { /* ignore */ }
-        }
-      };
-      setListening(true);
-      try { questionRecognition.start(); } catch { setListening(false); }
-    }, 1200);
+    questionModeRef.current = true;
+    setStatus("Listening for your question. Say stop to cancel.");
+    speak("Ready. What is your question?");
   };
 
   const fetchNotes = () => {
@@ -348,7 +492,7 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       .then((text) => {
         notesRef.current = text;
         setNotesReady(true);
-        speak(`${text.slice(0, 800)} Say download to save your notes.`);
+        speak("Your notes are ready. Say download to save them.");
       })
       .catch(() => {
         speak("Notes are unavailable right now.");
@@ -373,12 +517,16 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     setStatus("Notes downloaded.");
   };
 
+  useEffect(() => {
+    askQuestionRef.current = askQuestion;
+  });
+
   const handleCommand = (raw) => {
     const said = clean(raw);
     if (!said) return;
     if (said.includes("help") || said.includes("command")) {
       speak(
-        "You can say: read from the beginning, next, previous, repeat, stop, quiz me, I have a doubt, notes, download, or a component name."
+        "You can say: read from the beginning, next, previous, repeat, pause, resume, play, speed up, slow down, stop, quiz me, notes, download, I have a doubt, or a component name."
       );
       return;
     }
@@ -386,6 +534,17 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       stopSpeech();
       stopMic();
       setStatus("Stopped. Press Start voice guide to continue.");
+      return;
+    }
+    if (said === "pause" || said.startsWith("pause ")) { pauseGuide(); return; }
+    if (said === "resume" || said.startsWith("resume ")) { resumeGuide(); return; }
+    if (said === "play" || said.startsWith("play ")) { readCurrent(); return; }
+    if (said.includes("speed up") || said.includes("faster")) {
+      adjustRate(1);
+      return;
+    }
+    if (said.includes("slow down") || said.includes("slower")) {
+      adjustRate(-1);
       return;
     }
     if (said.includes("repeat") || said.includes("again")) { readCurrent(); return; }
@@ -404,8 +563,6 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       return;
     }
     if (said.includes("doubt") || said.includes("question") || said.includes("ask")) {
-      speak("Ready. What is your question?");
-      setStatus("Listening for your question. Say stop to cancel.");
       listenForQuestion();
       return;
     }
@@ -428,21 +585,17 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     speak("I did not find that component. Say help for the list of commands.");
   };
 
-  runCommandRef.current = handleCommand;
+  useEffect(() => {
+    runCommandRef.current = handleCommand;
+  });
 
   const startGuide = () => {
     indexRef.current = 0;
     wantMicRef.current = true;
     setStatus("Voice guide is on.");
     speak(
-      `How can I help you? You can say help, read from the beginning, next, previous, repeat, stop, quiz me, I have a doubt, notes, or a component name. ${summaryText()}`
+      `How can I help you? You can say read from the beginning, next, previous, repeat, pause, resume, play, speed up, slow down, stop, quiz me, notes, I have a doubt, or a component name. ${summaryText()}`
     );
-    setTimeout(() => {
-      const notSpeaking = !(window.speechSynthesis && window.speechSynthesis.speaking);
-      if (wantMicRef.current && !recognitionRef.current && notSpeaking) {
-        try { startMic(); } catch { /* ignore */ }
-      }
-    }, 9000);
   };
 
   const handleStop = () => {
@@ -451,20 +604,116 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
     setStatus("Stopped. Press Start voice guide to continue.");
   };
 
+  const handleRateChange = (event) => {
+    const nextRate = Number(event.target.value);
+    rateRef.current = nextRate;
+    setRate(nextRate);
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const onVoiceCommand = (event) => {
+      if (typeof event.detail === "string") {
+        suppressSpeechRef.current = Boolean(event.relayAcknowledgement);
+        try {
+          runCommandRef.current(event.detail);
+        } finally {
+          suppressSpeechRef.current = false;
+        }
+      }
+    };
+    const onAudioStart = () => {
+      externalAudioRef.current = true;
+      stopSpeech();
+      pauseRecognition();
+    };
+    const onAudioStop = () => {
+      externalAudioRef.current = false;
+      if (wantMicRef.current) {
+        setMicrophoneStatus("Microphone is off");
+        scheduleMicRestart(300);
+      }
+    };
+    const onMicrophoneStart = (event) => {
+      if (event.detail?.owner === "voice-guide") return;
+      externalMicRef.current = true;
+      stopSpeech();
+      pauseRecognition();
+      setMicrophoneStatus("Microphone is on - listening");
+    };
+    const onMicrophoneStop = (event) => {
+      if (event.detail?.owner === "voice-guide") return;
+      externalMicRef.current = false;
+      if (wantMicRef.current) {
+        setMicrophoneStatus("Microphone is off");
+        scheduleMicRestart(300);
+      }
+    };
+
+    window.addEventListener("chitra-voice-command", onVoiceCommand);
+    window.addEventListener("chitra-audio-start", onAudioStart);
+    window.addEventListener("chitra-audio-stop", onAudioStop);
+    window.addEventListener("chitra-microphone-start", onMicrophoneStart);
+    window.addEventListener("chitra-microphone-stop", onMicrophoneStop);
+
+    const recognitionRefForCleanup = recognitionRef;
+    const wantMicRefForCleanup = wantMicRef;
+    const activeRefForCleanup = recognitionActiveRef;
+    const restartTimerRefForCleanup = restartTimerRef;
+    const chunkTimerRefForCleanup = chunkTimerRef;
+    const speechRunRefForCleanup = speechRunRef;
+    const mountedRefForCleanup = mountedRef;
+    const suppressSpeechRefForCleanup = suppressSpeechRef;
+    return () => {
+      window.removeEventListener("chitra-voice-command", onVoiceCommand);
+      window.removeEventListener("chitra-audio-start", onAudioStart);
+      window.removeEventListener("chitra-audio-stop", onAudioStop);
+      window.removeEventListener("chitra-microphone-start", onMicrophoneStart);
+      window.removeEventListener("chitra-microphone-stop", onMicrophoneStop);
+      mountedRefForCleanup.current = false;
+      suppressSpeechRefForCleanup.current = false;
+      wantMicRefForCleanup.current = false;
+      activeRefForCleanup.current = false;
+      speechRunRefForCleanup.current += 1;
+      const recognition = recognitionRefForCleanup.current;
+      recognitionRefForCleanup.current = null;
+      if (recognition) {
+        window.dispatchEvent(new CustomEvent("chitra-microphone-stop", {
+          detail: { owner: "voice-guide" },
+        }));
+      }
+      const restartTimer = restartTimerRefForCleanup.current;
+      restartTimerRefForCleanup.current = null;
+      const chunkTimer = chunkTimerRefForCleanup.current;
+      chunkTimerRefForCleanup.current = null;
+      if (restartTimer) clearTimeout(restartTimer);
+      if (chunkTimer) clearTimeout(chunkTimer);
+      try {
+        recognition?.abort();
+      } catch {
+        // Recognition may already have stopped.
+      }
+      window.speechSynthesis?.cancel();
+    };
+  }, []);
+
   return (
-    <section className="voice-guide" aria-label="Voice learning guide">
+    <section className="audio-panel voice-guide" aria-label="Voice learning guide">
       <h3>Voice guide</h3>
       <p role="status" aria-live="polite">{status}</p>
-      <p>{listening ? "Microphone is listening." : "Microphone is off."}</p>
+      <p>{microphoneStatus}</p>
       <div>
         <button type="button" onClick={startGuide}>Start voice guide</button>
-        <button type="button" onClick={readAll}>Read from start</button>
-        <button type="button" onClick={goPrevious}>Previous</button>
-        <button type="button" onClick={goNext}>Next</button>
-        <button type="button" onClick={readCurrent}>Repeat</button>
+        <button type="button" onClick={readCurrent}>Play</button>
+        <button type="button" onClick={pauseGuide}>Pause</button>
+        <button type="button" onClick={resumeGuide}>Resume</button>
+        <button type="button" onClick={readCurrent}>Replay</button>
         <button type="button" onClick={handleStop}>Stop</button>
       </div>
       <div>
+        <button type="button" onClick={readAll}>Read from start</button>
+        <button type="button" onClick={goPrevious}>Previous</button>
+        <button type="button" onClick={goNext}>Next</button>
         <button type="button" onClick={() => handleCommand("quiz me")}>Quiz me</button>
         <button type="button" onClick={fetchNotes}>Notes</button>
         <button type="button" onClick={downloadNotes} disabled={!notesReady}>
@@ -474,9 +723,19 @@ export default function VoiceLearningBar({ analysis, diagram, onQuizMe }) {
       <p>
         <small>
           Speech recognition works in Chrome and Edge and needs microphone
-          permission. Descriptions come from OCR and AI and are not verified.
+          permission. Generated descriptions may be inaccurate.
         </small>
       </p>
+      <label htmlFor="voice-guide-speed">Speed</label>
+      <select
+        id="voice-guide-speed"
+        value={rate}
+        onChange={handleRateChange}
+      >
+        {[0.75, 1, 1.25, 1.5, 2].map((speed) => (
+          <option key={speed} value={speed}>{speed}x</option>
+        ))}
+      </select>
     </section>
   );
 }
