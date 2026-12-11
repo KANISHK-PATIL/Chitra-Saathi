@@ -200,18 +200,37 @@ export default function Explore({ theme, toggleTheme }) {
 
             </section>
 
+            {analysis.components.length === 0 && analysis.labels?.length > 0 && (
+              <section>
+                <h2>Recognised text labels</h2>
+                <p>
+                  AI vision found no components. These text labels were read by
+                  OCR and may be incomplete or inaccurate.
+                </p>
+                <ul>
+                  {analysis.labels.slice(0, 20).map((label) => (
+                    <li key={label.id}>
+                      {label.text}
+                      {label.ocr_confidence != null
+                        ? ` (confidence ${Math.round(label.ocr_confidence)}%)`
+                        : ''}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+
             {analysis.warnings?.length > 0 && (
-              <details>
-
-                <summary>Analysis warnings</summary>
-
+              <section role="status">
+                <h2>Please review</h2>
+                <p>Descriptions come from OCR and AI and are not verified.</p>
                 <ul>
                   {analysis.warnings.map((warning, index) => (
                     <li key={index}>{warning}</li>
                   ))}
                 </ul>
-
-              </details>
+              </section>
             )}
 
             <DiagramExplorer diagram={explorerDiagram} />
