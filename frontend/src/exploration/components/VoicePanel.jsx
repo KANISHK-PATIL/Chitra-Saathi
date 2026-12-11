@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useHybridSpeech from "../../audio/hooks/useHybridSpeech";
 
 const MAX_CHUNK = 300;
@@ -48,6 +48,7 @@ export default function VoicePanel({
   language,
   selectedLanguage,
   onQuizMe,
+  onAnalysisUpdate,
 }) {
   const components = diagram?.components ?? EMPTY_COMPONENTS;
   const labels = analysis?.labels || [];
@@ -69,6 +70,11 @@ export default function VoicePanel({
   const busyRef = useRef(false);
   const silenceTimerRef = useRef(null);
   const accumulatedRef = useRef("");
+  const [relationFrom, setRelationFrom] = useState("");
+  const [relationTo, setRelationTo] = useState("");
+  const [relationText, setRelationText] = useState("");
+  const [relationBusy, setRelationBusy] = useState(false);
+  const [relationVersion, setRelationVersion] = useState(0);
   const audioActiveRef = useRef(false);
   const guideSpeakingRef = useRef(false);
   const externalAudioRef = useRef(false);
@@ -82,6 +88,7 @@ export default function VoicePanel({
   const startMicRef = useRef(() => {});
   const askQuestionRef = useRef(() => {});
   const announceTextRef = useRef(() => {});
+  const announcedIdRef = useRef("");
 
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
@@ -212,7 +219,14 @@ export default function VoicePanel({
   useEffect(() => {
     announceTextRef.current = (announcedText) => {
       stopAllAudio();
-      speak(announcedText);
+      const spokenId = announcedIdRef.current;
+      const target = components.find((component) =>
+        spokenId
+          ? component.id === spokenId
+          : announcedText.startsWith(component.name)
+      );
+      const extra = target ? connectionsSentence(target) : "";
+      speak(`${announcedText}${extra}`);
       if (wantMicRef.current) scheduleMicRestart(1400);
     };
   });
@@ -367,6 +381,135 @@ export default function VoicePanel({
     ).values(),
   ];
 
+  const edges = Array.isArray(analysis?.connections) ? analysis.connections : [];
+  const storedRelations = useMemo(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.sessionStorage.getItem("chitra-relations");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [relationVersion]);
+  const allEdges = useMemo(
+    () => [...edges, ...storedRelations],
+    [edges, storedRelations]
+  );
+
+  // Breadth-first search: level by level, so a component one hop away
+  // always outranks one three hops away.
+  const bfsNeighbours = (startId, maxHops = 2) => {
+    const adjacency = new Map();
+    for (const edge of allEdges) {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      if (!source || !target) continue;
+      if (!adjacency.has(source)) adjacency.set(source, []);
+      if (!adjacency.has(target)) adjacency.set(target, []);
+      adjacency.get(source).push(target);
+      adjacency.get(target).push(source);
+    }
+    const seen = new Set([startId]);
+    const order = [];
+    let frontier = [startId];
+    for (let hop = 1; hop <= maxHops && frontier.length; hop += 1) {
+      const next = [];
+      for (const id of frontier) {
+        for (const neighbour of adjacency.get(id) || []) {
+          if (seen.has(neighbour)) continue;
+          seen.add(neighbour);
+          order.push(neighbour);
+          next.push(neighbour);
+        }
+      }
+      frontier = next;
+    }
+    return order;
+  };
+
+  const edgesFor = (componentId) =>
+    allEdges.filter((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      return source === componentId || target === componentId;
+    });
+
+  const nameOf = (componentId) =>
+    components.find((component) => component.id === componentId)?.name ||
+    "another component";
+
+  const recordRelation = () => {
+    if (relationBusy) return;
+    if (!relationFrom || !relationTo || !relationText.trim()) {
+      speak("Choose both components and type the relation.");
+      return;
+    }
+    if (relationFrom === relationTo) {
+      speak("Choose two different components.");
+      return;
+    }
+    setRelationBusy(true);
+    setStatus("Recording relation.");
+    speak("Recording the relation.");
+    fetch(`${apiBase}/correct`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        analysis,
+        corrections: {
+          connections: [
+            {
+              from: relationFrom,
+              to: relationTo,
+              relationship: relationText.trim(),
+            },
+          ],
+        },
+      }),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Correct failed (${response.status})`);
+        return response.json();
+      })
+      .then((updated) => {
+        if (typeof onAnalysisUpdate === "function") onAnalysisUpdate(updated);
+        const added = (updated.connections || []).find(
+          (edge) =>
+            (edge.from || edge.source_id) === relationFrom &&
+            (edge.to || edge.target_id) === relationTo &&
+            edge.relationship === relationText.trim()
+        );
+        if (added && typeof window !== "undefined") {
+          try {
+            const existing = JSON.parse(
+              window.sessionStorage.getItem("chitra-relations") || "[]"
+            );
+            window.sessionStorage.setItem(
+              "chitra-relations",
+              JSON.stringify([...existing, added])
+            );
+          } catch {
+            // storage unavailable; the relation still exists in this render
+          }
+        }
+        setRelationVersion((value) => value + 1);
+        setRelationText("");
+        setStatus("Relation recorded and marked for review.");
+        speak(
+          `Relation recorded. ${nameOf(relationFrom)} to ${nameOf(
+            relationTo
+          )}. It is marked for review.`
+        );
+      })
+      .catch((error) => {
+        console.warn("Relation failed:", error);
+        setStatus("The relation could not be recorded.");
+        speak("The relation could not be recorded.");
+      })
+      .finally(() => setRelationBusy(false));
+  };
+
   const findMatches = (spoken) => {
     const said = clean(spoken);
     if (!said) return [];
@@ -402,13 +545,20 @@ export default function VoicePanel({
 
   const summaryText = () => {
     const title = analysis?.diagram?.title || "This diagram";
+    const overview = (analysis?.diagram?.overview || "").trim();
+    const parts = [`This is the diagram of ${title}.`];
+    if (overview) parts.push(overview);
     if (components.length) {
-      return `${title} has ${components.length} components.`;
+      parts.push(`${components.length} components were identified.`);
+      parts.push(
+        `They are: ${components.map((component) => component.name).join(", ")}.`
+      );
+    } else if (labels.length) {
+      parts.push(
+        `No components were identified, but ${labels.length} text labels were recognised.`
+      );
     }
-    if (labels.length) {
-      return `${title} has no components, but ${labels.length} text labels were recognised.`;
-    }
-    return `${title} has no components and no text labels.`;
+    return parts.join(" ");
   };
 
   const readingDisclaimer =
@@ -430,7 +580,7 @@ export default function VoicePanel({
       return;
     }
     indexRef.current = 0;
-    speak(readingDisclaimer, () => readAt(0));
+    speak(`${summaryText()} ${readingDisclaimer}`, () => readAt(0));
   };
 
   const readCurrent = () => {
@@ -492,8 +642,29 @@ export default function VoicePanel({
       speak(`I could not find ${!first ? parts[0] : secondName} in this diagram.`);
       return;
     }
+    const direct = edges.find((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      return (
+        (source === first.id && target === second.id) ||
+        (source === second.id && target === first.id)
+      );
+    });
+    if (direct) {
+      speak(
+        `${first.name} and ${second.name} are connected. ${direct.relationship}`
+      );
+      return;
+    }
+    const hops = bfsNeighbours(first.id, 3);
+    if (hops.includes(second.id)) {
+      speak(
+        `${first.name} reaches ${second.name} through ${hops.indexOf(second.id) + 1} stored connection(s), but no direct relation is recorded.`
+      );
+      return;
+    }
     speak(
-      `I found ${first.name} and ${second.name}, but no stored connection is available in this analysis, so I cannot describe their relation.`
+      `No stored connection is available between ${first.name} and ${second.name}. Use the record relation form to add one.`
     );
   };
 
@@ -543,6 +714,32 @@ export default function VoicePanel({
           finishQuestion
         );
       });
+  };
+
+  const descriceConnections = (component) => {
+    if (!component) return "";
+    const linked = edgesFor(component.id);
+    if (!linked.length) return "";
+    const spoken = linked.slice(0, 4).map((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      const other = source === component.id ? target : source;
+      return `${nameOf(other)}. ${edge.relationship}`;
+    });
+    return ` Connected to ${spoken.join(" Also connected to ")}`;
+  };
+
+  const connectionsSentence = (component) => {
+    if (!component) return "";
+    const linked = edgesFor(component.id);
+    if (!linked.length) return "";
+    const parts = linked.slice(0, 4).map((edge) => {
+      const source = edge.from || edge.source_id;
+      const target = edge.to || edge.target_id;
+      const other = source === component.id ? target : source;
+      return `${nameOf(other)}. ${edge.relationship}`;
+    });
+    return ` Connected to ${parts.join(" Also connected to ")}`;
   };
 
   const handleDoubt = () => {
@@ -678,10 +875,24 @@ export default function VoicePanel({
     }, 60000);
   };
 
-  const downloadNotes = (format) => {
+  const downloadNotes = async (format) => {
     if (!notesRef.current) {
-      speak("There are no notes yet. Say notes first.");
-      return;
+      setStatus("Preparing notes.");
+      speak("Preparing your notes.");
+      try {
+        const response = await fetch(`${apiBase}/export`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(analysis),
+        });
+        if (!response.ok) throw new Error(`Export failed (${response.status})`);
+        notesRef.current = await response.text();
+        setNotesReady(true);
+      } catch {
+        setStatus("Notes are unavailable right now.");
+        speak("Notes are unavailable right now.");
+        return;
+      }
     }
     if (format === "pdf") {
       toPdf(notesRef.current);
@@ -843,6 +1054,7 @@ export default function VoicePanel({
       }
     };
     const onAnnounce = (event) => {
+      announcedIdRef.current = event.detail?.id || "";
       const announcedText = event.detail?.text;
       if (!announcedText) return;
       announceTextRef.current(announcedText);
@@ -1003,6 +1215,43 @@ export default function VoicePanel({
       </div>
       <div>
         <button type="button" onClick={startGuide}>Start voice guide</button>
+      </div>
+      <div>
+        <label htmlFor="relation-from">Record a relation</label>
+        <select
+          id="relation-from"
+          value={relationFrom}
+          onChange={(event) => setRelationFrom(event.target.value)}
+        >
+          <option value="">From...</option>
+          {components.map((component) => (
+            <option key={component.id} value={component.id}>
+              {component.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="To component"
+          value={relationTo}
+          onChange={(event) => setRelationTo(event.target.value)}
+        >
+          <option value="">To...</option>
+          {components.map((component) => (
+            <option key={component.id} value={component.id}>
+              {component.name}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Relationship"
+          type="text"
+          value={relationText}
+          placeholder="Blood flows from here into the right atrium."
+          onChange={(event) => setRelationText(event.target.value)}
+        />
+        <button type="button" onClick={recordRelation} disabled={relationBusy}>
+          Add relation
+        </button>
       </div>
       <p>{microphoneStatus}</p>
       <label htmlFor="speech-speed">Speed</label>

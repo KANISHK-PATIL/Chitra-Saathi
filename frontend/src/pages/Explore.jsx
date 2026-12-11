@@ -232,7 +232,11 @@ export default function Explore({ theme, toggleTheme }) {
               </p>
             )}
 
-            <DiagramExplorer diagram={explorerDiagram} analysis={analysis} />
+            <DiagramExplorer
+              diagram={explorerDiagram}
+              analysis={analysis}
+              onAnalysisUpdate={setAnalysis}
+            />
             <DiagramChat analysis={analysis} />
 
           </>
