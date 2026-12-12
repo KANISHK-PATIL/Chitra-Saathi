@@ -84,7 +84,6 @@ def _decode_image(
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", DecompressionBombWarning)
-
             image = Image.open(BytesIO(content))
             image_format = image.format
             width, height = image.size
@@ -116,7 +115,6 @@ def _decode_image(
 
     except WorkerError:
         raise
-
     except (
         UnidentifiedImageError,
         OSError,
@@ -161,9 +159,26 @@ def _records(
     width: int,
     height: int,
     *,
-    coordinate_scale: int = 1,
+    coordinate_scale: float = 1,
+    coordinate_scale_x: float | None = None,
+    coordinate_scale_y: float | None = None,
 ) -> list[dict]:
+    """Convert Tesseract word records to original-image coordinates."""
+
     records = []
+
+    scale_x = (
+        coordinate_scale_x
+        if coordinate_scale_x is not None
+        else coordinate_scale
+    )
+
+    scale_y = (
+        coordinate_scale_y
+        if coordinate_scale_y is not None
+        else coordinate_scale
+    )
+
     count = len(data.get("text", []))
 
     for index in range(count):
@@ -193,18 +208,15 @@ def _records(
         if box_width <= 0 or box_height <= 0:
             continue
 
-        right = left + box_width
-        bottom = top + box_height
+        x1 = math.floor(left * scale_x)
+        y1 = math.floor(top * scale_y)
+        x2 = math.ceil((left + box_width) * scale_x)
+        y2 = math.ceil((top + box_height) * scale_y)
 
-        left = math.floor(left / coordinate_scale)
-        top = math.floor(top / coordinate_scale)
-        right = math.ceil(right / coordinate_scale)
-        bottom = math.ceil(bottom / coordinate_scale)
-
-        x1 = max(0, min(left, width - 1))
-        y1 = max(0, min(top, height - 1))
-        x2 = max(x1 + 1, min(right, width))
-        y2 = max(y1 + 1, min(bottom, height))
+        x1 = max(0, min(x1, width - 1))
+        y1 = max(0, min(y1, height - 1))
+        x2 = max(x1 + 1, min(x2, width))
+        y2 = max(y1 + 1, min(y2, height))
 
         records.append(
             {
@@ -301,6 +313,8 @@ def _phrases(records: list[dict]) -> list[dict]:
 
 
 def analyze_bytes(content: bytes, *, language: str | None = None):
+    """Run optimized OCR and return labels in original image coordinates."""
+
     max_bytes = _positive_int(
         "MAX_UPLOAD_BYTES",
         10 * 1024 * 1024,
@@ -332,233 +346,182 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
 
     language = language or os.environ.get("OCR_LANGUAGE", "eng")
     threshold = _confidence_threshold()
-
-    timeout = _positive_int(
-        "OCR_TIMEOUT_SECONDS",
-        18,
-    )
+    timeout = _positive_int("OCR_TIMEOUT_SECONDS", 15)
 
     worker_timeout_seconds = (
-        _positive_int("WORKER_TIMEOUT_MS", 90_000) / 1000
+        _positive_int("WORKER_TIMEOUT_MS", 45_000) / 1000
     )
 
-    worker_reserve_seconds = min(
-        8,
+    reserve_seconds = min(
+        8.0,
         worker_timeout_seconds * 0.15,
     )
 
     ocr_budget_seconds = max(
-        0,
-        worker_timeout_seconds - worker_reserve_seconds,
+        1.0,
+        worker_timeout_seconds - reserve_seconds,
     )
 
+    # Resize large images before OCR.
+    max_dimension = max(width, height)
+    resize_factor = min(1.0, 2200.0 / max_dimension)
+
+    if resize_factor < 1.0:
+        resized_width = max(
+            1,
+            round(width * resize_factor),
+        )
+
+        resized_height = max(
+            1,
+            round(height * resize_factor),
+        )
+
+        ocr_raster = cv2.resize(
+            raster,
+            (resized_width, resized_height),
+            interpolation=cv2.INTER_AREA,
+        )
+
+    else:
+        resized_width = width
+        resized_height = height
+        ocr_raster = raster
+
+    # Preserve original image coordinates.
+    scale_x = width / resized_width
+    scale_y = height / resized_height
+
     grayscale = cv2.cvtColor(
-        raster,
+        ocr_raster,
         cv2.COLOR_BGR2GRAY,
     )
 
-    _, preprocessed = cv2.threshold(
-        grayscale,
-        0,
-        255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU,
-    )
-
-    # Adaptive preprocessing
-    adaptive = None
-    adaptive_scale = 1
-
-    min_dimension = min(grayscale.shape)
-
-    if min_dimension >= 3:
-
-        if width * height <= 2_000_000:
-            adaptive_scale = 2
-
-            adaptive_grayscale = cv2.resize(
-                grayscale,
-                None,
-                fx=adaptive_scale,
-                fy=adaptive_scale,
-                interpolation=cv2.INTER_CUBIC,
-            )
-
-        else:
-            adaptive_grayscale = grayscale
-
-        block_size = min(
-            71,
-            max(15, min_dimension // 18),
-        )
-
-        block_size *= adaptive_scale
-
-        if block_size % 2 == 0:
-            block_size -= 1
-
-        if block_size > min(adaptive_grayscale.shape):
-            block_size = (
-                min(adaptive_grayscale.shape)
-                if min(adaptive_grayscale.shape) % 2
-                else min(adaptive_grayscale.shape) - 1
-            )
-
-        if block_size >= 3:
-            adaptive = cv2.adaptiveThreshold(
-                adaptive_grayscale,
-                255,
-                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                cv2.THRESH_BINARY,
-                block_size,
-                12,
-            )
-
-    # Prepare OCR passes
-    ocr_passes = [
-        ("original", raster, 6, 1),
-        ("otsu", preprocessed, 6, 1),
-    ]
-
-    if adaptive is not None:
-        ocr_passes.append(
-            ("adaptive", adaptive, 11, adaptive_scale)
-        )
-
-    # Divide available OCR time between passes.
-    pass_count = len(ocr_passes)
-
-    if ocr_budget_seconds < pass_count:
-        ocr_passes = ocr_passes[:2]
-        pass_count = len(ocr_passes)
-
+    # Maximum two OCR passes.
     pass_timeout = min(
         timeout,
-        max(1, math.floor(ocr_budget_seconds / max(1, pass_count))),
+        max(1, math.floor(ocr_budget_seconds / 2)),
     )
 
-    # Independent OCR execution.
-    # A failed pass will not discard successful results.
-    pass_results: dict[str, dict] = {}
-    ocr_pass_warnings: list[str] = []
-
-    for pass_name, pass_image, psm, coordinate_scale in ocr_passes:
-
-        try:
-            result = _ocr(
-                pass_image,
-                language,
-                pass_timeout,
-                page_segmentation_mode=psm,
-            )
-
-            pass_results[pass_name] = result
-
-            logger.info(
-                "OCR pass completed: %s",
-                pass_name,
-            )
-
-        except RuntimeError as exc:
-
-            if "timeout" in str(exc).casefold():
-
-                message = (
-                    f"The {pass_name} OCR pass timed out; "
-                    "results from other successful OCR passes were retained."
-                )
-
-                ocr_pass_warnings.append(message)
-
-                logger.warning(
-                    "OCR pass timed out: %s",
-                    pass_name,
-                )
-
-                continue
-
-            message = (
-                f"The {pass_name} OCR pass failed; "
-                "results from other successful OCR passes were retained."
-            )
-
-            ocr_pass_warnings.append(message)
-
-            logger.exception(
-                "OCR pass failed: %s",
-                pass_name,
-            )
-
-        except (
-            TesseractNotFoundError,
-            FileNotFoundError,
-            OSError,
-        ) as exc:
-
-            raise WorkerError(
-                "ocr_unavailable",
-                "Text recognition is temporarily unavailable. Please try again later.",
-                503,
-            ) from exc
-
-    # If every OCR pass failed, return an error.
-    if not pass_results:
-        raise WorkerError(
-            "ocr_timeout",
-            "Text recognition took too long. Please try again with a smaller image.",
-            503,
-        )
-
-    # Convert OCR output to records.
-    records_by_pass: dict[str, list[dict]] = {}
-
-    for pass_name, data in pass_results.items():
-
-        coordinate_scale = (
-            adaptive_scale
-            if pass_name == "adaptive"
-            else 1
-        )
-
-        records_by_pass[pass_name] = _records(
-            data,
-            width,
-            height,
-            coordinate_scale=coordinate_scale,
-        )
-
-    # Score OCR passes using confidence.
-    def _score(records: list[dict]) -> int:
+    def confidence_score(records: list[dict]) -> int:
         return sum(
             record["confidence"] is not None
             and record["confidence"] >= threshold
             for record in records
         )
 
-    # Select the best successful OCR pass.
-    chosen_name = max(
-        records_by_pass,
-        key=lambda name: _score(records_by_pass[name]),
+    # PASS 1: Original resized image.
+    try:
+        original_data = _ocr(
+            ocr_raster,
+            language,
+            pass_timeout,
+            page_segmentation_mode=11,
+        )
+
+    except (
+        TesseractNotFoundError,
+        FileNotFoundError,
+        OSError,
+    ) as exc:
+        raise WorkerError(
+            "ocr_unavailable",
+            "Text recognition is temporarily unavailable. Please try again later.",
+            503,
+        ) from exc
+
+    except RuntimeError as exc:
+        if "timeout" in str(exc).casefold():
+            raise WorkerError(
+                "ocr_timeout",
+                "Text recognition took too long. Please try again with a smaller image.",
+                503,
+            ) from exc
+
+        raise WorkerError(
+            "ocr_failed",
+            "Text recognition could not complete. Please try again later.",
+            503,
+        ) from exc
+
+    original_records = _records(
+        original_data,
+        width,
+        height,
+        coordinate_scale_x=scale_x,
+        coordinate_scale_y=scale_y,
     )
 
-    labels = _phrases(
-        records_by_pass[chosen_name]
-    )
+    chosen_records = original_records
+    chosen_score = confidence_score(original_records)
+    fallback_warning = None
+
+    # PASS 2: Otsu only when original OCR is weak.
+    if chosen_score < 2:
+        _, otsu_image = cv2.threshold(
+            grayscale,
+            0,
+            255,
+            cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+        )
+
+        try:
+            otsu_data = _ocr(
+                otsu_image,
+                language,
+                pass_timeout,
+                page_segmentation_mode=11,
+            )
+
+            otsu_records = _records(
+                otsu_data,
+                width,
+                height,
+                coordinate_scale_x=scale_x,
+                coordinate_scale_y=scale_y,
+            )
+
+            otsu_score = confidence_score(otsu_records)
+
+            if otsu_score > chosen_score:
+                chosen_records = otsu_records
+                chosen_score = otsu_score
+
+        except RuntimeError as exc:
+            if "timeout" in str(exc).casefold():
+                fallback_warning = (
+                    "The Otsu OCR pass timed out; "
+                    "original OCR results were retained."
+                )
+            else:
+                fallback_warning = (
+                    "The Otsu OCR pass failed; "
+                    "original OCR results were retained."
+                )
+
+        except (
+            TesseractNotFoundError,
+            FileNotFoundError,
+            OSError,
+        ):
+            fallback_warning = (
+                "The Otsu OCR pass failed; "
+                "original OCR results were retained."
+            )
+
+    labels = _phrases(chosen_records)
 
     result_warnings = [
         "Vision analysis was not performed; this result contains OCR labels only."
     ]
 
-    result_warnings.extend(ocr_pass_warnings)
-
     if not labels:
-
         result_warnings.insert(
             0,
             "No readable text was detected. Review the image or try a clearer, upright copy.",
         )
 
     else:
-
         warning_threshold = low_confidence_warning_threshold()
 
         low_confidence_labels = [
@@ -569,7 +532,6 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
         ]
 
         if low_confidence_labels:
-
             result_warnings.append(
                 "OCR labels below the "
                 f"{warning_threshold:g}% confidence warning threshold may be incorrect "
@@ -589,7 +551,6 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
         ]
 
         if unavailable_confidence_labels:
-
             result_warnings.append(
                 "OCR confidence is unavailable for these labels; review them manually: "
                 + ", ".join(
@@ -598,6 +559,9 @@ def analyze_bytes(content: bytes, *, language: str | None = None):
                 )
                 + "."
             )
+
+    if fallback_warning:
+        result_warnings.append(fallback_warning)
 
     return build_analysis(
         width=width,
@@ -612,7 +576,6 @@ def handle_request(request: dict) -> dict:
     action = request.get("action")
 
     if action == "analyze":
-
         try:
             content = base64.b64decode(
                 request.get("image_base64", ""),
@@ -620,7 +583,6 @@ def handle_request(request: dict) -> dict:
             )
 
         except (ValueError, TypeError) as exc:
-
             raise WorkerError(
                 "invalid_image",
                 "The uploaded image is invalid.",
@@ -635,7 +597,6 @@ def handle_request(request: dict) -> dict:
         }
 
     if action == "correct":
-
         analysis = request.get("analysis")
         corrections = request.get("corrections")
 
@@ -653,7 +614,6 @@ def handle_request(request: dict) -> dict:
             )
 
         except (ValidationError, ValueError, TypeError) as exc:
-
             raise WorkerError(
                 "invalid_correction",
                 "The corrections are invalid or produced an invalid schema_version 1.0 analysis.",
@@ -663,7 +623,6 @@ def handle_request(request: dict) -> dict:
         return {"data": data}
 
     if action == "export":
-
         payload = request.get("analysis")
 
         if not isinstance(payload, dict):
@@ -674,12 +633,9 @@ def handle_request(request: dict) -> dict:
             )
 
         try:
-            return {
-                "text": format_export(payload)
-            }
+            return {"text": format_export(payload)}
 
         except ValidationError as exc:
-
             raise WorkerError(
                 "invalid_diagram",
                 "The diagram JSON is invalid or incomplete.",
@@ -687,7 +643,6 @@ def handle_request(request: dict) -> dict:
             ) from exc
 
     if action == "validate":
-
         payload = request.get("analysis")
 
         if not isinstance(payload, dict):
@@ -701,7 +656,6 @@ def handle_request(request: dict) -> dict:
             analysis = AnalysisResponse.model_validate(payload)
 
         except ValidationError as exc:
-
             raise WorkerError(
                 "invalid_analysis",
                 "The analysis response did not match schema_version 1.0.",
@@ -723,19 +677,14 @@ def handle_request(request: dict) -> dict:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.ERROR)
 
     try:
         request = json.load(sys.stdin)
         result = handle_request(request)
-
-        response = {
-            "ok": True,
-            **result,
-        }
+        response = {"ok": True, **result}
 
     except WorkerError as exc:
-
         if exc.code in {"ocr_unavailable", "ocr_timeout"}:
             logger.exception(
                 "OCR worker failed: %s",
@@ -750,7 +699,6 @@ def main() -> None:
         }
 
     except Exception:
-
         logger.exception("Unexpected worker failure")
 
         response = {
@@ -761,10 +709,7 @@ def main() -> None:
         }
 
     sys.stdout.write(
-        json.dumps(
-            response,
-            ensure_ascii=False,
-        )
+        json.dumps(response, ensure_ascii=False)
     )
 
 
